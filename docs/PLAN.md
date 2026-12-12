@@ -881,8 +881,8 @@ Measured on an Apple M2 Pro with release builds, the sound at volume 0, and a ma
   around them; mapping from 16 KB instead of 256 KB took none of it away. With scans apart
   it only lowered what the scan's process holds at most, 183 to 146 MB, for 0.2 s more, and
   listing all tracks took 14 ms where it takes 12.
-- Measured on macOS alone. On Linux the tests run, the scan's process among them; the
-  Windows build is checked by the compiler and clippy, and has not run.
+- Measured on macOS alone. The tests run on Linux and Windows too, the scan's process among
+  them; the one that ends that process from outside runs on macOS and Linux.
 
 ## Risks and open questions
 
