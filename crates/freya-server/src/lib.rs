@@ -18,6 +18,7 @@ pub mod menu;
 mod pages;
 mod playlists;
 mod radio;
+pub mod scans;
 mod scrobbler;
 mod serve;
 mod service;
@@ -31,6 +32,7 @@ pub mod transfer;
 pub mod updates;
 
 pub use lastfm::lastfm;
+pub use log_lines::FILTER as LOG_FILTER;
 pub use log_lines::entry as log_entry;
 pub use serve::{Served, Updating, admit, found, handler};
 pub use service::{LocalLibrary, Service, ServiceConfig};

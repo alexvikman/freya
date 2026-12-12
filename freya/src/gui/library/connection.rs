@@ -419,6 +419,7 @@ pub(super) fn connect(
                 scrobbles: None,
                 log: None,
                 data: None,
+                scan_program: None,
             };
             let service = Service::start(database, pictures, config).map_err(|e| {
                 log::warn!("{e}");

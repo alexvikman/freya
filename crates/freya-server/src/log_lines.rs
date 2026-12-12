@@ -6,6 +6,11 @@ use std::path::Path;
 
 use freya_protocol::LogLine;
 
+/// What is logged unless `RUST_LOG` says otherwise: not lofty's guesses of each MP3's length
+/// from its bitrate, a line for every such file a scan reads; the scanner says what it does
+/// itself.
+pub const FILTER: &str = "info,lofty=error";
+
 /// How much of the end of the file is read at most.
 const MOST_BYTES: u64 = 1024 * 1024;
 /// How many lines are given at most.

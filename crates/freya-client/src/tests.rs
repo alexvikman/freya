@@ -181,6 +181,7 @@ fn the_server_is_told_what_to_do_and_tells_what_happens() {
         scrobbles: None,
         log: None,
         data: Some(dir.clone()),
+        scan_program: None,
     };
     let service = Arc::new(Service::start(dir.join("library.db"), None, config).unwrap());
     let served = Served {

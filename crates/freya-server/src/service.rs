@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use freya_library::Library;
-use freya_library::library::{LastFm, Online, ScanOptions, Scanner};
+use freya_library::library::{LastFm, Online, ScanOptions};
 use freya_media::pictures::Pictures;
 use freya_protocol::{
     ApiError, ApiResult, BackupStatus, FolderListing, ImportSummary, LastFmStatus, LastFmTrack,
@@ -22,6 +22,7 @@ use freya_protocol::{
 use crate::folder_watch::FolderWatch;
 use crate::playlists::Playlists;
 use crate::radio::Directory;
+use crate::scans::Scans;
 use crate::scrobbler::Scrobbler;
 use crate::stations::Stations;
 
@@ -57,6 +58,9 @@ pub struct ServiceConfig {
     pub log: Option<PathBuf>,
     /// The server's folder, which backups hold and restores replace; without, there are none.
     pub data: Option<PathBuf>,
+    /// The server's own program, which runs each scan in a process of its own (see
+    /// [`crate::scans`]); without, scans run on a thread here.
+    pub scan_program: Option<PathBuf>,
 }
 
 impl ServiceConfig {
@@ -158,7 +162,7 @@ impl Service {
             database: database.clone(),
             db,
             pictures: pictures.clone(),
-            scanner: Scanner::new(),
+            scanner: Scans::new(config.scan_program.clone()),
             scanning: false,
             config,
             watch: None,
@@ -871,7 +875,7 @@ struct State {
     db: Library,
     /// Where albums' covers and artists' pictures are kept; without, scans make none.
     pictures: Option<Pictures>,
-    scanner: Scanner,
+    scanner: Scans,
     /// A scan was started and its end not yet told.
     scanning: bool,
     config: ServiceConfig,
@@ -922,7 +926,7 @@ impl State {
         // Asked before the events are read: a scan that had ended by then has sent them all.
         let ended = !self.scanner.is_running();
         let mut finished = false;
-        let events: Vec<ScanEvent> = self.scanner.poll().collect();
+        let events = self.scanner.poll();
         for event in events {
             match &event {
                 ScanEvent::Finished(_) => finished = true,
