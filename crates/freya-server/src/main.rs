@@ -8,6 +8,8 @@
 //! `--forget-password` forgets the owner's password, with the server stopped, for one who
 //! forgot it to set anew. For Windows' installer, `--stop` stops the user's running server, and
 //! `--forget-login` takes away its starting at login, as it is uninstalled.
+//! `--scan` is the server's own: each scan runs in a process of its own, which the server
+//! starts with it (see `freya_server::scans`).
 //!
 //! It keeps its library, pictures, users, settings and log in a folder of its own, apart from
 //! Freya's. It runs until stopped: Ctrl-C, SIGTERM, its menu, or Windows closing its window. It
@@ -30,6 +32,11 @@ use freya_server::{LOCAL_ADDRESS, Served, Service, ServiceConfig, admit, handler
 
 fn main() {
     more_open_files();
+    // A scan in a process of its own, started by the server and told the rest on its input:
+    // nothing of what a server does at its start is done.
+    if std::env::args().nth(1).as_deref() == Some(freya_server::scans::ARGUMENT) {
+        std::process::exit(freya_server::scans::run());
+    }
     let mut address = LOCAL_ADDRESS.to_owned();
     let mut data = None;
     let mut forget_password = false;
@@ -201,6 +208,7 @@ fn run(address: &str, data: &Path) -> Result<(), String> {
         scrobbles: Some(scrobbles),
         log: Some(data.join("server.log")),
         data: Some(data.to_owned()),
+        scan_program: std::env::current_exe().ok(),
     };
     let service = Arc::new(Service::start(
         data.join("library.sqlite3"),
@@ -527,9 +535,7 @@ fn listen(served: &Served, identity: &Identity) -> Option<(Server, Option<Discov
 
 /// Logs to `file`, from this run on, and to the terminal as `RUST_LOG` says.
 fn start_log(file: &Path) {
-    // Not lofty's guesses of each MP3's length from its bitrate, a line for every such file
-    // a scan reads; the scanner says what it does itself.
-    let env = env_logger::Env::default().default_filter_or("info,lofty=error");
+    let env = env_logger::Env::default().default_filter_or(freya_server::LOG_FILTER);
     let mut builder = env_logger::Builder::from_env(env);
     // The user's alone, as the rest of the server's folder.
     let mut options = std::fs::OpenOptions::new();

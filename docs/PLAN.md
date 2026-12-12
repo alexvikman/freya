@@ -835,6 +835,55 @@ full-screen rows with the skin read from its folder, which costs a little more.
 - Last.fm's web service is `freya-lastfm`, used by the server for what it says of artists and
   for scrobbling.
 
+## Results: every part measured, and scans in a process of their own (2026-12-12)
+
+Measured on an Apple M2 Pro with release builds, the sound at volume 0, and a made-up library:
+12,437 tracks in 1,036 albums by 300 artists (3.6 GB), a 1000 × 1000 cover in every album.
+
+| Part | Measured |
+|---|---|
+| Server, first scan | 5.0 s (tags 0.5 s, covers 4.3 s); 30 s of CPU on eight threads |
+| Server, a scan that finds nothing changed | 88 ms |
+| Server, at rest | 14 MB; 0.1 % of a core; answers 25 ms after it starts |
+| Server, memory after a first scan | 179 MB, and 80 MB from 2.5 minutes on |
+| Server's answers (TLS, no delay) | under 12 ms each, but all tracks (4.5 MB of JSON): 68 ms first, 12 ms again |
+| Decoding | 60 to 8,000 times real time by format; FLAC to Opus 104 to 122 times |
+| Freya, start to window | 0.5 s |
+| Freya, idle, and playing with the queue shown | 0.5 % and 1.2 to 1.5 % of a core |
+| Freya, memory with the library connected | 137 to 160 MB |
+| Freya, a view until its rows are there | under 40 ms, but Genres the first time, with its covers: 173 ms |
+| Freya, 60 covers of the grid | 355 ms |
+
+- **The worst was the server's memory after a scan**: thirteen times what it holds at rest,
+  with 5 MB of it in use. A cover is decoded and scaled in blocks of 1 to 9 MB, 13 MB an album
+  at most, on eight threads, and macOS's allocator keeps such blocks when they are freed. It
+  gives some back in the minutes after, and no more from 2.5 minutes to five.
+- **Each scan now runs in a process of its own** (`freya_server::scans`): the server starts
+  its own program with `--scan`, and the system has all of the scan's memory back when it
+  ends. **The server holds 15 MB while the same scan runs, right after it and five minutes
+  on**: a twelfth of the 179 MB, a fifth of the 80 MB. The scan takes as long, 5.0 to 5.3 s
+  where it took 4.9 to 5.1, and its process holds 183 MB at most, as the server did (181 MB).
+  Having given every picture to a client whose caches were empty, the server holds 18 to
+  19 MB.
+- **How**: the scan is told what to do on its input, as JSON, the user's fanart.tv key with
+  it, so no other program sees it; what happens comes back on its output, an event a line,
+  and what it logs on its errors' stream, into the server's log as before. Its input closed
+  stops it, which the system does when the server ends, so no scan outlives its server; one
+  that does not stop in 30 s is ended. A process that ends without saying how the scan went,
+  brought down by a file or ended from outside, is a scan that failed, and the server runs
+  on. A program an update put in the server's place, of another version, does not touch the
+  library. Asking the internet and making albums' colors run there too. Tests of other
+  things scan on a thread, as before.
+- **Tried first, and not kept**: large blocks mapped from the system by themselves and
+  unmapped when freed, by an allocator of the server's own. The server held 47 MB after the
+  scan, the rest being small blocks the system's allocator keeps as well: SQLite's pages
+  while the scan writes (19 MB), the tags and paths read (8.5 MB at most), and what it holds
+  around them; mapping from 16 KB instead of 256 KB took none of it away. With scans apart
+  it only lowered what the scan's process holds at most, 183 to 146 MB, for 0.2 s more, and
+  listing all tracks took 14 ms where it takes 12.
+- Measured on macOS alone. On Linux the tests run, the scan's process among them; the
+  Windows build is checked by the compiler and clippy, and has not run.
+
 ## Risks and open questions
 
 1. **Slint's licence:** the royalty-free licence requires visible attribution. Accepted on 2026-10-10; fulfilled in M8 by Freya's About window, which credits Slint independent of the skin.
