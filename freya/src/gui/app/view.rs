@@ -13,11 +13,13 @@ impl App {
         if let Some(tray) = &mut self.tray {
             tray.update(self.settings.close_minimizes, playing);
         }
-        let station_rows = self.stations.rows(self.playing_station().as_deref());
+        let playing_station = self.playing_station();
         let playing_stream = self.playing_stream();
+        let status = self.player.status();
+        let connecting = self.is_connecting(&status);
+        let pending_title = self.pending_station.as_ref().map(|p| p.name.as_str());
         let view = &mut self.view;
         let ui = &view.ui;
-        let status = self.player.status();
         view.visualizer.update(
             ui,
             &self.player,
@@ -31,6 +33,8 @@ impl App {
             self.track.as_ref(),
             &self.playlist,
             self.player.volume(),
+            connecting,
+            pending_title,
         );
         values.push(("muted", Value::Bool(self.muted.is_some())));
         values.push(("error", skin_state::string(&self.error)));
@@ -159,35 +163,68 @@ impl App {
             view.recents_out.write(ui, self.recents.values());
         }
         if view.radio_out.available {
-            view.station_rows.sync(station_rows);
             let mut values = vec![("error", skin_state::string(&self.radio_error))];
             values.extend(self.radio.values());
             view.radio_out.write(ui, values);
-            let saved: Vec<String> = self.stations.iter().map(|s| s.url.clone()).collect();
+
+            let far_only = self.library.elsewhere();
+            let stations_key = (
+                self.stations.version(),
+                self.radio.version(),
+                self.radio_logos.version(),
+                playing_station.clone(),
+            );
+            if view.stations_shown.as_ref() != Some(&stations_key) {
+                let radio = &self.radio;
+                let logos = &mut self.radio_logos;
+                let rows = self.stations.rows(playing_station.as_deref(), &mut |url| {
+                    let Some((logo_url, detail, quality)) = radio.station_info(url) else {
+                        return radio::StationMeta::default();
+                    };
+                    let logo = logo_url.and_then(|u| logos.get(u, far_only));
+                    radio::StationMeta {
+                        logo,
+                        detail,
+                        quality,
+                    }
+                });
+                view.station_rows.sync(rows);
+                view.stations_shown = Some(stations_key);
+            }
+
             let shown = (
-                (self.radio.version(), self.radio_logos.version()),
-                saved,
+                self.radio.version(),
+                self.stations.version(),
                 playing_stream.clone(),
             );
-            if view.directory_shown.as_ref() != Some(&shown) {
-                let saved: HashSet<String> = shown.1.iter().cloned().collect();
+            let full_rebuild = view.directory_shown.as_ref() != Some(&shown);
+            let logos_changed = view.directory_logos_version != self.radio_logos.version();
+            if full_rebuild || logos_changed {
+                let saved: HashSet<String> = self.stations.iter().map(|s| s.url.clone()).collect();
                 let streams = &self.station_streams;
                 let playing = |url: &str| {
                     playing_stream.as_deref().is_some_and(|stream| {
                         url == stream || streams.get(url).is_some_and(|s| s == stream)
                     })
                 };
-                let far_only = self.library.elsewhere();
                 let logos = &mut self.radio_logos;
-                let rows = self
-                    .radio
-                    .rows(&saved, &playing, &mut |url| logos.get(url, far_only));
-                let [found, shelves, tags, chosen] = &mut view.directory_rows;
-                found.sync(rows.found);
-                shelves.sync(rows.shelves);
-                tags.sync(rows.tags);
-                chosen.sync(rows.chosen);
-                view.directory_shown = Some(shown);
+                if full_rebuild {
+                    let rows = self
+                        .radio
+                        .rows(&saved, &playing, &mut |url| logos.get(url, far_only));
+                    let [found, shelves, tags, chosen] = &mut view.directory_rows;
+                    found.sync(rows.found);
+                    shelves.sync(rows.shelves);
+                    tags.sync(rows.tags);
+                    chosen.sync(rows.chosen);
+                    view.directory_shown = Some(shown);
+                } else {
+                    let found_rows = self
+                        .radio
+                        .found_rows(&saved, &playing, &mut |url| logos.get(url, far_only));
+                    view.directory_rows[0].sync(found_rows);
+                }
+                view.directory_logos_version = self.radio_logos.version();
             }
         }
         if !view.icon_set {
@@ -245,11 +282,24 @@ impl App {
             ));
             view.updates_out.write(ui, values);
         }
-        let activities = self.activities();
+        let activities_raw = self.activities_raw();
         let log_level = self.log_level;
         let view = &mut self.view;
         let ui = &view.ui;
-        view.activity_rows.sync(activities);
+        if view.activities_shown != activities_raw {
+            let rows = activities_raw
+                .iter()
+                .map(|(title, detail, cancel)| {
+                    Value::Struct(slint_interpreter::Struct::from_iter([
+                        ("title".to_owned(), skin_state::string(title)),
+                        ("detail".to_owned(), skin_state::string(detail)),
+                        ("cancel".to_owned(), skin_state::string(cancel)),
+                    ]))
+                })
+                .collect();
+            view.activity_rows.sync(rows);
+            view.activities_shown = activities_raw;
+        }
         // Only while shown: a scan logs a lot.
         let log_shown = matches!(
             ui.get_global_property("App", "view"),
@@ -272,22 +322,45 @@ impl App {
             ui.get_global_property("App", "view"),
             Ok(Value::String(shown)) if shown == "settings"
         );
+        while let Ok(told) = view.stream_cache_rx.1.try_recv() {
+            view.stream_cache_shown = Some((Instant::now(), told));
+            view.stream_cache_checking = false;
+        }
         let stale = view
             .stream_cache_shown
             .as_ref()
             .is_none_or(|(at, _)| at.elapsed() >= STREAM_CACHE_EVERY);
-        if settings_shown && stale {
-            let told = crate::stream_cache::describe(self.settings.stream_cache_gb);
-            view.stream_cache_shown = Some((Instant::now(), told));
+        if settings_shown && stale && !view.stream_cache_checking {
+            view.stream_cache_checking = true;
+            let chosen_gb = self.settings.stream_cache_gb;
+            let tx = view.stream_cache_rx.0.clone();
+            if std::thread::Builder::new()
+                .name("freya-cache-size".into())
+                .spawn(move || {
+                    let _ = tx.send(crate::stream_cache::describe(chosen_gb));
+                })
+                .is_err()
+            {
+                view.stream_cache_checking = false;
+            }
         }
         let stream_cache_used = view
             .stream_cache_shown
             .as_ref()
             .map(|(_, told)| told.clone())
             .unwrap_or_default();
+        if view.audio_devices_shown.as_ref() != Some(&self.audio_devices) {
+            let rows = self.audio_devices.iter().map(skin_state::string).collect();
+            view.audio_devices_rows.sync(rows);
+            view.audio_devices_shown = Some(self.audio_devices.clone());
+        }
         view.app_out.write(
             ui,
             vec![
+                (
+                    "audio-device",
+                    skin_state::string(self.settings.audio_device.as_deref().unwrap_or_default()),
+                ),
                 (
                     "stream-cache",
                     skin_state::string(
@@ -348,8 +421,8 @@ impl App {
         }
     }
 
-    /// What Freya does in the background, for `App.activities`.
-    pub(super) fn activities(&self) -> Vec<Value> {
+    /// What Freya does in the background, as raw tuples for change detection.
+    pub(super) fn activities_raw(&self) -> Vec<(String, String, &'static str)> {
         let mut activities = self.library.activities();
         let lastfm = self.lastfm.status();
         if lastfm.waiting > 0 {
@@ -368,15 +441,6 @@ impl App {
             ));
         }
         activities
-            .into_iter()
-            .map(|(title, detail, cancel)| {
-                Value::Struct(slint_interpreter::Struct::from_iter([
-                    ("title".to_owned(), skin_state::string(title)),
-                    ("detail".to_owned(), skin_state::string(detail)),
-                    ("cancel".to_owned(), skin_state::string(cancel)),
-                ]))
-            })
-            .collect()
     }
 
     /// Stops what runs in the background as `App.activities` names it.

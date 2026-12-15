@@ -130,7 +130,7 @@ pub fn run(options: Options) -> anyhow::Result<()> {
     log::info!("skin loaded in {:?}", started.elapsed());
 
     // Without a sound device Freya still runs, and plays silently in real time.
-    let (player, audio_error) = match Player::new() {
+    let (player, audio_error) = match Player::new_with_device(settings.audio_device.as_deref()) {
         Ok(player) => (player, None),
         Err(e) => {
             log::warn!("no audio output, playing silently: {e}");

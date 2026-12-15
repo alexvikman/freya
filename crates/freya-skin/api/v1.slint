@@ -751,6 +751,14 @@ export struct StationRow {
     name: string,
     /// The station's address without "https://", for showing.
     address: string,
+    /// The full stream address, for editing.
+    url: string,
+    /// Its genres and country when matched in the directory; empty otherwise.
+    detail: string,
+    /// "Hi-Res", "Lossless" or "320 kbps"; empty when not known.
+    quality: string,
+    /// Its logo when matched in the directory and fetched; empty otherwise.
+    logo: image,
     /// True while this station plays.
     playing: bool,
 }
@@ -850,6 +858,8 @@ export global Radio {
     /// Save a station: a name, and the address of its stream or of its .pls or .m3u file.
     /// "http://" may be left out; without a name, the station is named after the address.
     callback add(string, string);
+    /// Update a saved station's name and address.
+    callback edit(int, string, string);
     callback remove(int);
 
     /// The directory: "loading" while its stations are first fetched, "ready", "off" when the
@@ -1192,6 +1202,10 @@ export global App {
     /// smaller by the server, "high" (160 kbit/s) or "normal" (96 kbit/s). Set with
     /// `set-stream-quality`. Kept between runs.
     in property <string> stream-quality: "auto";
+    /// Available audio output devices on this computer.
+    in property <[string]> audio-devices;
+    /// Selected audio output device name; empty means the system default.
+    in property <string> audio-device;
     /// Whether the window scrolls by the mouse's middle button, which Freya does for any skin,
     /// and where in the window it was started: a skin may mark the place.
     in property <bool> autoscroll;
@@ -1249,6 +1263,10 @@ export global App {
     callback clear-stream-cache();
     /// "auto", "original", "high" or "normal".
     callback set-stream-quality(string);
+    /// Switch audio output to the named device, or system default when empty.
+    callback set-audio-device(string);
+    /// Refresh the list of available audio output devices.
+    callback refresh-audio-devices();
     callback toggle-equalizer();
     /// Call on a mouse press in an empty part of the top bar, when the skin draws into the
     /// title bar: the window follows the mouse, and a double click zooms or minimizes it, as

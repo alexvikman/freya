@@ -1,0 +1,397 @@
+// Visualizer view (spectrum, oscilloscope, hologram) and full-screen TV stage bar.
+
+import { Player, Playlist, Visualizer, PlaybackState, NativeSpectrum, NativeOscilloscope, NativeHologram } from "@freya/v1.slint";
+import { Theme, Icons } from "theme.slint";
+import { Icon, IconButton, MuteButton, Slider, ChoiceButton } from "controls.slint";
+import { TrackList } from "queue.slint";
+
+/// Below the visualization in full screen: what plays, in letters large enough to read on a TV
+/// across the room, and the controls, which show while the mouse moves.
+component StageBar inherits Rectangle {
+    in property <bool> controls-shown;
+    in property <bool> queue-open;
+    callback toggle-queue();
+    callback leave();
+
+    height: 112px;
+
+    // What plays: the whole width while the controls are hidden, so a long title shows.
+    HorizontalLayout {
+        x: 0;
+        width: root.controls-shown ? root.width - controls.width - 32px : root.width;
+        height: root.height;
+        spacing: 24px;
+
+        Rectangle {
+            width: 112px;
+            height: 112px;
+            border-radius: 10px;
+            clip: true;
+            background: Theme.surface;
+
+            if Player.has-cover: Image {
+                width: parent.width;
+                height: parent.height;
+                source: Player.cover;
+                image-fit: cover;
+            }
+            if !Player.has-cover: Icon {
+                width: 48px;
+                height: 48px;
+                data: Icons.note;
+                stroked: true;
+                color: Theme.text-secondary;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 6px;
+            min-width: 0;
+
+            Text {
+                text: Player.title == "" ? "Nothing playing" : Player.title;
+                font-size: 34px;
+                font-weight: 700;
+                color: Player.title == "" ? Theme.text-secondary : Theme.text;
+                overflow: elide;
+            }
+            if Player.artist != "" || Player.album != "": Text {
+                text: Player.artist != "" && Player.album != "" ? Player.artist + " – " + Player.album
+                    : Player.artist + Player.album;
+                font-size: 22px;
+                color: Theme.text-secondary;
+                overflow: elide;
+            }
+            // The time is drawn over this, outside the layout (see below).
+            time-slot := Rectangle { height: 20px; }
+        }
+    }
+
+    // The time changes every second; inside the layout, each change would lay out the whole
+    // view again and redraw the visualization's box.
+    if Player.live || Player.length > 0: Text {
+        x: time-slot.absolute-position.x - root.absolute-position.x;
+        y: time-slot.absolute-position.y - root.absolute-position.y;
+        // Room for "10:00:00 / 10:00:00"; only this much is redrawn each second.
+        width: min(time-slot.width, 200px);
+        height: time-slot.height;
+        text: Player.buffering ? "Buffering…" : Player.live ? "Live" : Player.position-text + " / " + Player.length-text;
+        font-size: 16px;
+        color: Theme.text-secondary;
+        vertical-alignment: center;
+    }
+
+    // The controls fade out while the mouse rests, and the pointer hides with them.
+    controls := Rectangle {
+        x: root.width - self.width;
+        width: self.preferred-width;
+        height: root.height;
+        background: #000000;
+        opacity: root.controls-shown ? 1 : 0;
+        visible: self.opacity > 0;
+        animate opacity { duration: 200ms; }
+
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+
+            VerticalLayout {
+                alignment: center;
+
+                HorizontalLayout {
+                    spacing: 6px;
+
+                    IconButton {
+                        icon: Icons.previous;
+                        size: 44px;
+                        label: "Previous";
+                        tooltip: "Previous track (P)";
+                        clicked => { Player.previous(); }
+                    }
+                    IconButton {
+                        size: 56px;
+                        primary: true;
+                        icon: Player.state == PlaybackState.playing ? Icons.pause : Icons.play;
+                        label: Player.state == PlaybackState.playing ? "Pause" : "Play";
+                        tooltip: self.label + " (Space)";
+                        clicked => { Player.toggle-pause(); }
+                    }
+                    IconButton {
+                        icon: Icons.next;
+                        size: 44px;
+                        label: "Next";
+                        tooltip: "Next track (N)";
+                        clicked => { Player.next(); }
+                    }
+                }
+            }
+            Rectangle { width: 12px; }
+            VerticalLayout {
+                alignment: center;
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    MuteButton {
+                        icon-size: 22px;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+
+                        Slider {
+                            width: 140px;
+                            label: "Volume";
+                            value: Player.volume;
+                            changed(v) => { Player.set-volume(v); }
+                        }
+                    }
+                }
+            }
+            Rectangle { width: 12px; }
+            VerticalLayout {
+                alignment: center;
+
+                HorizontalLayout {
+                    spacing: 4px;
+
+                    ChoiceButton {
+                        text: "Spectrum";
+                        selected: Visualizer.mode == "spectrum";
+                        clicked => { Visualizer.set-mode("spectrum"); }
+                    }
+                    ChoiceButton {
+                        text: "Oscilloscope";
+                        selected: Visualizer.mode == "oscilloscope";
+                        clicked => { Visualizer.set-mode("oscilloscope"); }
+                    }
+                    ChoiceButton {
+                        text: "Hologram";
+                        selected: Visualizer.mode == "hologram";
+                        clicked => { Visualizer.set-mode("hologram"); }
+                    }
+                }
+            }
+            Rectangle { width: 12px; }
+            VerticalLayout {
+                alignment: center;
+
+                IconButton {
+                    icon: Icons.queue;
+                    stroked: true;
+                    size: 44px;
+                    label: "Up Next";
+                    tooltip: root.queue-open ? "Hide Up Next" : "Show Up Next";
+                    checkable: true;
+                    checked: root.queue-open;
+                    clicked => { root.toggle-queue(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+
+                IconButton {
+                    icon: Icons.shrink;
+                    stroked: true;
+                    size: 44px;
+                    label: "Leave full screen";
+                    tooltip: "Leave full screen (Esc)";
+                    clicked => { root.leave(); }
+                }
+            }
+        }
+    }
+}
+
+/// The visualization view: the spectrum, oscilloscope or hologram, as large as the window
+/// allows. Full screen (`stage`), for a TV, it shows what plays below it in large letters, and
+/// the controls while the mouse moves.
+export component VisualizerView inherits Rectangle {
+    /// Whether this view is the one shown. Freya computes nothing for it while it is not.
+    in property <bool> shown;
+    /// Whether it fills the screen.
+    in property <bool> stage;
+    /// Fill the screen, or leave it: double-clicking the visualization or the controls.
+    callback toggle-stage();
+
+    property <length> pad: 16px;
+    /// Whether the controls show in full screen: for a few seconds after the mouse moved.
+    property <bool> awake: true;
+    property <bool> queue-open;
+    property <MouseCursor> cursor: root.stage && !root.awake ? MouseCursor.none : MouseCursor.default;
+
+    init => { Visualizer.showing = root.shown; }
+    changed shown => { Visualizer.showing = root.shown; }
+    changed stage => {
+        root.queue-open = false;
+        root.wake();
+    }
+
+    function wake() {
+        root.awake = true;
+        // A stop and a start in one go left the timer running from its first start.
+        if (root.stage) {
+            idle.restart();
+        } else {
+            idle.stop();
+        }
+    }
+
+    visible: shown;
+    background: root.stage ? #000000 : transparent;
+
+    idle := Timer {
+        interval: 3s;
+        running: false;
+        triggered => {
+            root.awake = false;
+            idle.stop();
+        }
+    }
+
+    // Follows the mouse over everything in the view, buttons included.
+    mouse := TouchArea {
+        mouse-cursor: root.cursor;
+        changed mouse-x => { root.wake(); }
+        changed mouse-y => { root.wake(); }
+
+        VerticalLayout {
+            padding: root.stage ? 48px : 24px;
+            spacing: 32px;
+
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 24px;
+
+                box := Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: root.stage ? 16px : 12px;
+                    clip: true;
+                    background: root.stage ? #0c0d10 : Theme.surface;
+
+                    // About one bar per 14 px, so wide windows get more detail.
+                    init => { Visualizer.bar-count = max(16, min(128, floor(self.width / 14px))); }
+                    changed width => { Visualizer.bar-count = max(16, min(128, floor(self.width / 14px))); }
+
+                    // Drawn by Freya on top of the window where it can, which saves redrawing
+                    // the window for every frame.
+                    if Visualizer.mode == "spectrum": NativeSpectrum {
+                        x: root.pad;
+                        y: root.pad;
+                        width: box.width - 2 * root.pad;
+                        height: box.height - 2 * root.pad;
+                        shown: root.shown;
+                        bar-color: Theme.accent;
+                        peak-color: Theme.accent-text;
+                        peak-thickness: 3px;
+                        background-color: box.background;
+                    }
+                    if Visualizer.mode == "oscilloscope" && Visualizer.oscilloscope-drawing: NativeOscilloscope {
+                        x: root.pad;
+                        y: root.pad;
+                        width: box.width - 2 * root.pad;
+                        height: box.height - 2 * root.pad;
+                        shown: root.shown;
+                        line-color: Theme.accent;
+                        line-width: root.stage ? 3px : 2px;
+                        background: transparent;
+                    }
+                    if Visualizer.mode == "oscilloscope" && !Visualizer.oscilloscope-drawing: Path {
+                        x: root.pad;
+                        y: root.pad;
+                        width: box.width - 2 * root.pad;
+                        height: box.height - 2 * root.pad;
+                        viewbox-width: self.width / 1px;
+                        viewbox-height: self.height / 1px;
+                        commands: Visualizer.wave(self.width / 1px, self.height / 1px, Visualizer.waveform);
+                        stroke: Theme.accent;
+                        stroke-width: root.stage ? 3px : 2px;
+                        fill: transparent;
+                    }
+                    // Drawn by Freya with the graphics card, filling the box.
+                    if Visualizer.mode == "hologram": NativeHologram {
+                        width: box.width;
+                        height: box.height;
+                        border-radius: box.border-radius;
+                        shown: root.shown;
+                    }
+                    if Visualizer.mode == "hologram" && !Visualizer.hologram-drawing: Text {
+                        text: "The hologram is only drawn on macOS so far";
+                        font-size: 16px;
+                        color: #b0b0b0;
+                    }
+                    if Visualizer.mode == "off": Text {
+                        text: "Visualization is off";
+                        font-size: 16px;
+                        color: Theme.text-secondary;
+                    }
+                    // In the upper half, so it stays clear of the bars along the bottom.
+                    if (Visualizer.mode == "spectrum" || Visualizer.mode == "oscilloscope") && Player.state == PlaybackState.stopped: Text {
+                        y: box.height / 3;
+                        width: box.width;
+                        text: "Play something to see it here";
+                        font-size: 16px;
+                        color: Theme.text-secondary;
+                        horizontal-alignment: center;
+                    }
+
+                    TouchArea {
+                        mouse-cursor: root.cursor;
+                        double-clicked => { root.toggle-stage(); }
+                    }
+                }
+                if root.stage && root.queue-open: Rectangle {
+                    width: 420px;
+                    border-radius: 16px;
+                    clip: true;
+                    background: Theme.surface;
+
+                    VerticalLayout {
+                        padding-top: 12px;
+                        spacing: 4px;
+
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 8px;
+                            spacing: 8px;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 2px;
+
+                                Text {
+                                    text: "Up Next";
+                                    font-size: 20px;
+                                    font-weight: 600;
+                                    color: Theme.text;
+                                }
+                                Text {
+                                    text: Playlist.summary;
+                                    font-size: 14px;
+                                    color: Theme.text-secondary;
+                                    overflow: elide;
+                                }
+                            }
+                            IconButton {
+                                icon: Icons.close;
+                                stroked: true;
+                                size: 36px;
+                                label: "Hide Up Next";
+                                clicked => { root.queue-open = false; }
+                            }
+                        }
+                        TrackList {
+                            vertical-stretch: 1;
+                        }
+                    }
+                }
+            }
+            if root.stage: StageBar {
+                controls-shown: root.awake;
+                queue-open: root.queue-open;
+                toggle-queue => { root.queue-open = !root.queue-open; }
+                leave => { root.toggle-stage(); }
+            }
+        }
+    }
+}

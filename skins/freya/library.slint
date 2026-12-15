@@ -1,0 +1,3024 @@
+// Media library views: artists, albums, genres, discography, search, and suggestions.
+
+import { Playlists, Library, App, Server, LibraryRow, AlbumPage, ArtistPage } from "@freya/v1.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Page, Theme, Icons } from "theme.slint";
+import { Icon, IconButton, MenuRow, TextButton, MenuHeading, MenuSurface, MenuDivider, FilterChip } from "controls.slint";
+import { RowMenuBody } from "queue.slint";
+import { PlaylistNameForm } from "playlist.slint";
+
+/// The search field in the toolbar. What is typed shows its best matches under it; Return
+/// opens a page of all of them, which stays as it is while another search is typed, until
+/// Return again. The field shows the search of the page shown.
+export component SearchField inherits Rectangle {
+    callback edited;
+    callback accepted;
+    forward-focus: input;
+    /// Whether the keyboard is in it.
+    out property <bool> typing: input.has-focus;
+    /// What is typed.
+    out property <string> text: input.text;
+    /// The search of the page shown, which the field shows when it changes: another search,
+    /// one gone back to, or none.
+    property <string> searched: Library.query;
+    changed searched => { input.text = Library.query; }
+    init => { input.text = Library.query; }
+
+    height: 34px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.divider;
+    background: Theme.elevated;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 4px;
+        spacing: 8px;
+
+        Icon {
+            width: 16px;
+            height: 16px;
+            y: (parent.height - self.height) / 2;
+            data: Icons.search;
+            stroked: true;
+            color: Theme.text-secondary;
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+
+            if input.text == "": Text {
+                width: 100%;
+                text: "Search the library";
+                color: Theme.text-secondary;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            input := TextInput {
+                width: 100%;
+                single-line: true;
+                color: Theme.text;
+                selection-background-color: Theme.selection;
+                selection-foreground-color: Theme.text;
+                vertical-alignment: center;
+                accessible-role: text-input;
+                accessible-label: "Search the library";
+                edited => {
+                    Library.suggest(self.text);
+                    root.edited();
+                }
+                accepted => {
+                    Library.search(self.text);
+                    root.accepted();
+                }
+            }
+        }
+        if input.text != "": IconButton {
+            icon: Icons.close;
+            stroked: true;
+            size: 26px;
+            label: "Clear search";
+            clicked => {
+                input.text = "";
+                Library.suggest("");
+                input.focus();
+            }
+        }
+    }
+}
+
+component LibraryRowView inherits Rectangle {
+    in property <LibraryRow> entry;
+    in property <int> index;
+    in property <bool> cursor;
+    /// The track playing, or paused: in the accent color, with bars for its number.
+    in property <bool> playing;
+    callback pressed();
+    /// A right-click, at this point in the window.
+    callback context-menu(length, length);
+    /// Open an artist or album, or play a track.
+    callback activated();
+
+    background: cursor ? Theme.selection : (touch.has-hover ? Theme.hover : transparent);
+    accessible-role: list-item;
+    accessible-label: entry.title + (entry.detail == "" ? "" : ", " + entry.detail) + (entry.duration == "" ? "" : ", " + entry.duration);
+    accessible-action-default => { root.activated(); }
+
+    // Below the buttons, so they get their own clicks.
+    touch := TouchArea {
+        mouse-cursor: root.entry.kind != "track" ? MouseCursor.pointer : MouseCursor.default;
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
+                root.pressed();
+                root.context-menu(root.absolute-position.x + self.mouse-x, root.absolute-position.y + self.mouse-y);
+            }
+        }
+        clicked => {
+            root.pressed();
+            // Artists and albums open with one click; tracks play with a double-click.
+            if (root.entry.kind != "track") {
+                root.activated();
+            }
+        }
+        double-clicked => {
+            if (root.entry.kind == "track") {
+                root.activated();
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 20px;
+        padding-right: 12px;
+        spacing: 10px;
+
+        if entry.number != "" || root.playing: Rectangle {
+            width: 30px;
+
+            if !root.playing: Text {
+                width: parent.width;
+                height: parent.height;
+                text: root.entry.number;
+                font-size: 14px;
+                color: Theme.text-secondary;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+            if root.playing: Icon {
+                x: parent.width - self.width / 2 - 4px;
+                width: 16px;
+                height: 16px;
+                data: Icons.spectrum;
+                stroked: true;
+                color: Theme.accent;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 1px;
+
+            Text {
+                text: entry.title;
+                color: root.playing ? Theme.accent : Theme.text;
+                font-weight: 600;
+                overflow: elide;
+            }
+            if entry.detail != "": Text {
+                text: entry.detail;
+                font-size: 13px;
+                color: Theme.text-secondary;
+                overflow: elide;
+            }
+        }
+        if entry.duration != "": Text {
+            text: entry.duration;
+            font-size: 14px;
+            color: Theme.text-secondary;
+            vertical-alignment: center;
+        }
+        // Its menu, under the pointer: the same as a right-click's.
+        IconButton {
+            y: (parent.height - self.height) / 2;
+            opacity: touch.has-hover || self.hovered ? 1 : 0;
+            icon: Icons.more;
+            size: 30px;
+            label: "More for " + root.entry.title;
+            tooltip: "More";
+            clicked => {
+                root.pressed();
+                root.context-menu(self.absolute-position.x + self.width, self.absolute-position.y + self.height);
+            }
+        }
+        // Empty for tracks, so the add buttons line up.
+        Rectangle {
+            width: 16px;
+
+            if entry.kind != "track": Icon {
+                width: 16px;
+                height: 16px;
+                data: Icons.chevron;
+                stroked: true;
+                color: Theme.text-secondary;
+            }
+        }
+    }
+}
+
+/// A track in a table of tracks from many albums: title, artist, album and time in columns,
+/// and when or how often it was played in the Recents.
+component TrackTableRow inherits Rectangle {
+    in property <LibraryRow> entry;
+    in property <int> index;
+    in property <bool> cursor;
+    in property <bool> played-column;
+    /// The track playing, or paused: in the accent color.
+    in property <bool> playing;
+    callback pressed();
+    /// A right-click, at this point in the window.
+    callback context-menu(length, length);
+    callback activated();
+
+    background: cursor ? Theme.selection : (touch.has-hover ? Theme.hover : transparent);
+    accessible-role: list-item;
+    accessible-label: entry.title + (entry.artist == "" ? "" : ", " + entry.artist) + (entry.duration == "" ? "" : ", " + entry.duration);
+    accessible-action-default => { root.activated(); }
+
+    // Below the button, so it gets its own clicks.
+    touch := TouchArea {
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
+                root.pressed();
+                root.context-menu(root.absolute-position.x + self.mouse-x, root.absolute-position.y + self.mouse-y);
+            }
+        }
+        clicked => { root.pressed(); }
+        double-clicked => { root.activated(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 24px;
+        padding-right: 12px;
+        spacing: 16px;
+
+        // Columns share the width in proportion, whatever their text.
+        Text {
+            min-width: 0;
+            preferred-width: 0;
+            horizontal-stretch: 3;
+            text: entry.title;
+            font-weight: 600;
+            color: root.playing ? Theme.accent : Theme.text;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            min-width: 0;
+            preferred-width: 0;
+            horizontal-stretch: 2;
+            text: entry.artist;
+            color: Theme.text-secondary;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            min-width: 0;
+            preferred-width: 0;
+            horizontal-stretch: 2;
+            text: entry.album;
+            color: Theme.text-secondary;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.played-column: Text {
+            width: 104px;
+            text: entry.played;
+            font-size: 14px;
+            color: Theme.text-secondary;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            width: 48px;
+            text: entry.duration;
+            font-size: 14px;
+            color: Theme.text-secondary;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+        // Its menu, under the pointer: the same as a right-click's.
+        IconButton {
+            y: (parent.height - self.height) / 2;
+            opacity: touch.has-hover || self.hovered ? 1 : 0;
+            icon: Icons.more;
+            size: 30px;
+            label: "More for " + root.entry.title;
+            tooltip: "More";
+            clicked => {
+                root.pressed();
+                root.context-menu(self.absolute-position.x + self.width, self.absolute-position.y + self.height);
+            }
+        }
+    }
+}
+
+/// Column names above a table of tracks; laid out like `TrackTableRow`.
+component TrackTableHeader inherits HorizontalLayout {
+    /// The name of the column of when or how often tracks were played; empty for none.
+    in property <string> played-label;
+
+    height: 32px;
+    padding-left: 24px;
+    padding-right: 12px;
+    spacing: 16px;
+
+    Text {
+        min-width: 0;
+        preferred-width: 0;
+        horizontal-stretch: 3;
+        text: "Title";
+        font-size: 13px;
+        font-weight: 600;
+        color: Theme.text-secondary;
+        vertical-alignment: center;
+    }
+    Text {
+        min-width: 0;
+        preferred-width: 0;
+        horizontal-stretch: 2;
+        text: "Artist";
+        font-size: 13px;
+        font-weight: 600;
+        color: Theme.text-secondary;
+        vertical-alignment: center;
+    }
+    Text {
+        min-width: 0;
+        preferred-width: 0;
+        horizontal-stretch: 2;
+        text: "Album";
+        font-size: 13px;
+        font-weight: 600;
+        color: Theme.text-secondary;
+        vertical-alignment: center;
+    }
+    if root.played-label != "": Text {
+        width: 104px;
+        text: root.played-label;
+        font-size: 13px;
+        font-weight: 600;
+        color: Theme.text-secondary;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+    Text {
+        width: 48px;
+        text: "Time";
+        font-size: 13px;
+        font-weight: 600;
+        color: Theme.text-secondary;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+    // Where the rows have their add buttons.
+    Rectangle { width: 30px; }
+}
+
+/// An album in a grid: its cover and, below it, its name and artist.
+component AlbumTile inherits Rectangle {
+    in property <LibraryRow> entry;
+    in property <bool> cursor;
+    /// Width and height of the cover.
+    in property <length> size;
+    callback pressed();
+    /// A right-click, at this point in the window.
+    callback context-menu(length, length);
+    callback activated();
+
+    /// Asked for only while the tile exists, which a list view limits to the tiles on screen.
+    property <image> cover-image: entry.cover == "" ? @image-url("") : Library.cover(entry.cover, Library.covers-ready);
+
+    width: size;
+    accessible-role: list-item;
+    accessible-label: entry.title + ", " + entry.artist;
+    accessible-action-default => { root.activated(); }
+
+    VerticalLayout {
+        alignment: start;
+        spacing: 3px;
+
+        Rectangle {
+            width: root.size;
+            height: root.size;
+            border-radius: 8px;
+            clip: true;
+            background: touch.has-hover ? Theme.hover : Theme.surface;
+
+            if root.cover-image.width > 0: Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.cover-image;
+                image-fit: cover;
+            }
+            if root.cover-image.width == 0: Icon {
+                width: root.size * 0.3;
+                height: self.width;
+                data: root.entry.kind == "artist" ? Icons.artist
+                    : root.entry.kind == "genre" ? Icons.genre
+                    : root.entry.kind == "playlist" ? Icons.playlist
+                    : Icons.note;
+                stroked: true;
+                color: Theme.text-secondary;
+            }
+            // A favourite's heart, in the corner.
+            if root.entry.favorite: Rectangle {
+                x: parent.width - self.width - 8px;
+                y: 8px;
+                width: 26px;
+                height: 26px;
+                border-radius: 13px;
+                background: #000000a6;
+
+                Icon {
+                    width: 15px;
+                    height: 15px;
+                    data: Icons.heart;
+                    color: Theme.accent;
+                }
+            }
+            // Over the cover, so it shows on dark covers too.
+            if root.cursor: Rectangle {
+                border-radius: 8px;
+                border-width: 3px;
+                border-color: Theme.accent;
+            }
+        }
+        Rectangle { height: 4px; }
+        Text {
+            text: root.entry.title;
+            font-size: 14px;
+            font-weight: 600;
+            color: Theme.text;
+            overflow: elide;
+        }
+        // In an artist's albums the artist is the heading; the year and size say more.
+        Text {
+            text: root.entry.kind == "genre" || root.entry.kind == "playlist" || root.entry.artist == Library.title ? root.entry.detail : root.entry.artist;
+            font-size: 13px;
+            color: Theme.text-secondary;
+            overflow: elide;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
+                root.pressed();
+                root.context-menu(root.absolute-position.x + self.mouse-x, root.absolute-position.y + self.mouse-y);
+            }
+        }
+        clicked => {
+            root.pressed();
+            root.activated();
+        }
+    }
+}
+
+/// The library and its search results, as `Library.layout` says: a list, a table of tracks,
+/// or a grid of albums. The title, back button and search field are in the toolbar.
+/// A track among an artist's most played: number, the album's cover, title and album, plays
+/// and length.
+component PopularRow inherits Rectangle {
+    in property <LibraryRow> entry;
+    in property <int> index;
+    callback activated();
+
+    property <image> cover-image: entry.cover == "" ? @image-url("") : Library.cover(entry.cover, Library.covers-ready);
+
+    accessible-role: list-item;
+    accessible-label: entry.title + ", " + entry.plays + " plays";
+    accessible-action-default => { root.activated(); }
+
+    Rectangle {
+        x: 24px;
+        width: parent.width - 48px;
+        border-radius: 6px;
+        background: touch.has-hover ? Theme.hover : transparent;
+    }
+    touch := TouchArea {
+        double-clicked => { root.activated(); }
+
+        HorizontalLayout {
+            padding-left: 36px;
+            padding-right: 36px;
+            spacing: 16px;
+
+            Rectangle {
+                width: 24px;
+
+                if touch.has-hover: IconButton {
+                    x: parent.width - self.width / 2 - 4px;
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.play;
+                    size: 28px;
+                    label: "Play " + root.entry.title;
+                    clicked => { root.activated(); }
+                }
+                if !touch.has-hover: Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.entry.number;
+                    font-size: 15px;
+                    color: Theme.text-secondary;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+            }
+            Rectangle {
+                width: 40px;
+                height: 40px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 4px;
+                clip: true;
+                background: Theme.surface;
+
+                if root.cover-image.width > 0: Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: root.cover-image;
+                    image-fit: cover;
+                }
+            }
+            // The columns share the width as the heading's do: the title five parts, the plays
+            // two, ending two thirds of the way, and the length four, at the end.
+            VerticalLayout {
+                horizontal-stretch: 5;
+                min-width: 0;
+                preferred-width: 0;
+                alignment: center;
+                spacing: 2px;
+
+                Text {
+                    text: root.entry.title;
+                    font-size: 16px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.entry.album;
+                    font-size: 14px;
+                    color: Theme.text-secondary;
+                    overflow: elide;
+                }
+            }
+            Text {
+                horizontal-stretch: 2;
+                min-width: 60px;
+                preferred-width: 0;
+                text: root.entry.plays;
+                font-size: 14px;
+                color: Theme.text-secondary;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+            Text {
+                // Wide when the page is: a narrow one gives the title the room.
+                horizontal-stretch: max(0, min(4, (root.width - 800px) / 100px));
+                min-width: 56px;
+                preferred-width: 0;
+                text: root.entry.duration;
+                font-size: 14px;
+                color: Theme.text-secondary;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+/// The top of an artist's page: their picture across the page with their name large on it,
+/// play, shuffle and add, what Last.fm says of them, their most played tracks, and the heading
+/// of their albums. As tall as `head-height` says.
+component ArtistPageHead inherits Rectangle {
+    in property <ArtistPage> page;
+    /// The sort and view of their albums.
+    /// The sort and view of their albums, from the button at `right` and `bottom` in the
+    /// window, for the menu to open under it.
+    callback options(length, length);
+    /// Read all of what Last.fm says.
+    callback read-more();
+    /// Show their picture whole and large.
+    callback show-picture();
+    /// Change their name, picture and biography.
+    callback edit();
+    /// Match them to the artist in MusicBrainz they are.
+    callback fix-match();
+
+    /// Its content's inset from its sides; its color goes to them.
+    in property <length> pad: 24px;
+
+    accessible-role: groupbox;
+    accessible-label: page.name;
+
+
+    VerticalLayout {
+        // Their picture across the page, darker towards its foot; without a large one, their
+        // picture or covers beside their name, as an album's page has.
+        Rectangle {
+            height: 340px;
+            background: root.page.color;
+            clip: true;
+
+            // In two parts: a gradient's stop between its ends draws a line in Slint's
+            // software renderer.
+            Rectangle {
+                y: 0;
+                height: parent.height * 0.55;
+                background: @linear-gradient(180deg, root.page.color.brighter(30%) 0%, root.page.color 100%);
+            }
+            Rectangle {
+                y: parent.height * 0.55;
+                height: parent.height * 0.45;
+                background: @linear-gradient(180deg, root.page.color 0%, root.page.color.darker(15%) 100%);
+            }
+
+            // Filling the width, cut near its top rather than through the middle: in a wide
+            // window much of a picture is cut, and faces are mostly in its upper part.
+            if root.page.banner.width > 0: Image {
+                property <float> aspect: root.page.banner.width / max(1, root.page.banner.height);
+
+                width: max(parent.width, parent.height * self.aspect);
+                height: self.width / self.aspect;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) * 0.15;
+                source: root.page.banner;
+                image-rendering: smooth;
+            }
+            Rectangle {
+                background: @linear-gradient(180deg, #00000000 35%, root.page.color.with-alpha(0.85) 100%);
+            }
+            HorizontalLayout {
+                padding: root.pad;
+                spacing: 24px;
+
+                // A genre's picture, square, beside its name.
+                if !root.page.has-banner && root.page.kind == "genre": VerticalLayout {
+                    alignment: end;
+
+                    genre-picture := Rectangle {
+                        property <image> picture: Library.cover(root.page.picture, Library.covers-ready);
+
+                        width: 232px;
+                        height: 232px;
+                        background: self.picture.width > 0 ? transparent : #ffffff1a;
+                        drop-shadow-blur: 24px;
+                        drop-shadow-color: #00000066;
+
+                        if genre-picture.picture.width > 0: Image {
+                            width: parent.width;
+                            height: parent.height;
+                            source: genre-picture.picture;
+                            image-fit: cover;
+                            image-rendering: smooth;
+                        }
+                        if genre-picture.picture.width == 0: Icon {
+                            width: 64px;
+                            height: 64px;
+                            data: Icons.genre;
+                            stroked: true;
+                            color: #ffffffb3;
+                        }
+                    }
+                }
+                // At the foot, beside their name; cut round by Freya.
+                if !root.page.has-banner && root.page.kind != "genre": VerticalLayout {
+                    alignment: end;
+
+                    Rectangle {
+                        width: 232px;
+                        height: 232px;
+                        border-radius: 116px;
+                        background: root.page.portrait.width > 0 ? transparent : #ffffff1a;
+                        drop-shadow-blur: 24px;
+                        drop-shadow-color: #00000066;
+
+                        if root.page.portrait.width > 0: Image {
+                            width: parent.width;
+                            height: parent.height;
+                            source: root.page.portrait;
+                            image-rendering: smooth;
+                        }
+                        // Their picture whole and large.
+                        if root.page.picture-full.width > 0: TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.show-picture(); }
+                        }
+                        if root.page.portrait.width == 0: Icon {
+                            width: 64px;
+                            height: 64px;
+                            data: Icons.artist;
+                            stroked: true;
+                            color: #ffffffb3;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0;
+                    alignment: end;
+                    spacing: 8px;
+
+                    Text {
+                        text: root.page.kind == "genre" ? "Genre"
+                            : root.page.note == "" ? "Artist" : "Artist · " + root.page.note;
+                        font-size: 14px;
+                        font-weight: 600;
+                        color: #ffffff;
+                    }
+                    Text {
+                        text: root.page.name;
+                        font-size: root.page.name.character-count <= 14 ? 84px
+                            : root.page.name.character-count <= 24 ? 60px
+                            : 42px;
+                        font-weight: 900;
+                        color: #ffffff;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.page.detail + (root.page.genres == "" ? "" : " · " + root.page.genres);
+                        font-size: 15px;
+                        color: #ffffffd9;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+        // Play, shuffle and add, over the color fading out.
+        Rectangle {
+            height: 88px;
+            background: transparent;
+
+            HorizontalLayout {
+                padding-left: root.pad;
+                spacing: 12px;
+                alignment: start;
+
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.play;
+                    primary: true;
+                    size: 56px;
+                    label: "Play " + root.page.name;
+                    tooltip: "Play";
+                    clicked => { Library.play-all(); }
+                }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.shuffle;
+                    stroked: true;
+                    size: 44px;
+                    label: "Shuffle " + root.page.name;
+                    tooltip: "Shuffle";
+                    clicked => { Library.shuffle-all(); }
+                }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.plus;
+                    stroked: true;
+                    size: 44px;
+                    label: "Add " + root.page.name + " to Up Next";
+                    tooltip: "Add to Up Next";
+                    clicked => { Library.enqueue-all(); }
+                }
+                if root.page.kind != "genre": IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.heart;
+                    stroked: !root.page.favorite;
+                    checked: root.page.favorite;
+                    size: 44px;
+                    label: root.page.favorite ? "Remove " + root.page.name + " from Favorites" : "Add " + root.page.name + " to Favorites";
+                    tooltip: root.page.favorite ? "Remove from Favorites" : "Add to Favorites";
+                    clicked => { Library.toggle-album-favorite(); }
+                }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.pencil;
+                    stroked: true;
+                    size: 44px;
+                    label: "Edit " + root.page.name;
+                    tooltip: "Edit";
+                    clicked => { root.edit(); }
+                }
+                artist-more := IconButton {
+                    visible: root.page.kind != "genre";
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.more;
+                    size: 44px;
+                    label: "More for " + root.page.name;
+                    tooltip: "More";
+                    clicked => { artist-menu.show(); }
+                }
+            }
+            artist-menu := PopupWindow {
+                x: artist-more.absolute-position.x - root.absolute-position.x;
+                y: artist-more.height;
+                width: 220px;
+
+                MenuSurface {
+                    VerticalLayout {
+                        padding: 6px;
+
+                        MenuRow {
+                            text: "Fix match…";
+                            activated => { root.fix-match(); }
+                        }
+                    }
+                }
+            }
+        }
+        // What Last.fm says of them.
+        if root.page.summary != "": VerticalLayout {
+            height: 150px;
+            padding-left: root.pad;
+            padding-right: root.pad;
+            spacing: 6px;
+
+            Text {
+                height: 84px;
+                max-width: 760px;
+                text: root.page.summary;
+                font-size: 15px;
+                color: Theme.text;
+                wrap: word-wrap;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: start;
+
+                if root.page.biography != "": Text {
+                    text: "More";
+                    font-size: 14px;
+                    font-weight: 600;
+                    color: Theme.accent-text;
+
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.read-more(); }
+                    }
+                }
+                Text {
+                    text: root.page.own-biography ? "" : (root.page.tags == "" ? "" : root.page.tags + " · ") + "From " + root.page.biography-from;
+                    font-size: 13px;
+                    color: Theme.text-secondary;
+                    overflow: elide;
+                }
+            }
+        }
+        // Their most played tracks.
+        if Library.popular.length > 0: VerticalLayout {
+            Text {
+                height: 48px;
+                x: root.pad;
+                text: "Popular";
+                font-size: 22px;
+                font-weight: 700;
+                color: Theme.text;
+                vertical-alignment: center;
+            }
+            for track[i] in Library.popular: PopularRow {
+                height: 56px;
+                entry: track;
+                index: i;
+                activated => { Library.play-popular(i); }
+            }
+            if root.page.popular-count > 5: HorizontalLayout {
+                height: 40px;
+                padding-left: root.pad + 12px;
+                alignment: start;
+
+                Text {
+                    text: root.page.more ? "Show less" : "Show more";
+                    font-size: 14px;
+                    font-weight: 600;
+                    color: Theme.text-secondary;
+                    vertical-alignment: center;
+
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { Library.more-popular(); }
+                    }
+                }
+            }
+        }
+        // Their albums' heading, with how they are ordered and shown.
+        HorizontalLayout {
+            height: 56px;
+            padding-left: root.pad;
+            padding-right: root.pad;
+
+            Text {
+                horizontal-stretch: 1;
+                text: "Albums";
+                font-size: 22px;
+                font-weight: 700;
+                color: Theme.text;
+                vertical-alignment: center;
+            }
+            albums-button := Rectangle {
+                width: albums-options.preferred-width;
+                border-radius: 6px;
+                background: albums-touch.has-hover ? Theme.hover : transparent;
+                accessible-role: button;
+                accessible-label: "Sort and view";
+                accessible-action-default => {
+                    root.options(self.absolute-position.x + self.width, self.absolute-position.y + self.height);
+                }
+
+                albums-options := HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 8px;
+
+                    Text {
+                        text: Library.album-sort == "name" ? "Name" : "Release date";
+                        width: ceil(self.preferred-width / 1px) * 1px;
+                        font-size: 14px;
+                        color: Theme.text-secondary;
+                        vertical-alignment: center;
+                    }
+                    Icon {
+                        width: 16px;
+                        height: 16px;
+                        y: (parent.height - self.height) / 2;
+                        data: Library.album-view == "list" ? Icons.list : Icons.grid;
+                        color: Theme.text-secondary;
+                    }
+                }
+                albums-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.options(albums-button.absolute-position.x + albums-button.width, albums-button.absolute-position.y + albums-button.height);
+                    }
+                }
+            }
+        }
+        // Which of their albums show.
+        if Library.album-filters.length > 0: HorizontalLayout {
+            height: 44px;
+            padding-left: root.pad;
+            padding-right: root.pad;
+            padding-bottom: 12px;
+            spacing: 8px;
+            alignment: start;
+
+            for filter in Library.album-filters: FilterChip {
+                text: filter == "albums" ? "Albums"
+                    : filter == "singles" ? "Singles and EPs"
+                    : filter == "compilations" ? "Compilations" : "All";
+                selected: Library.album-filter == filter;
+                clicked => { Library.set-album-filter(filter); }
+            }
+        }
+    }
+}
+
+/// The top of an album's page: the cover and the album's name large, in a
+/// color from the cover; play, shuffle and add; and the heading of the track table.
+component AlbumPageHead inherits Rectangle {
+    in property <AlbumPage> page;
+    /// Match the album to the one in MusicBrainz it is.
+    callback fix-match();
+    /// Choose another cover for it.
+    callback choose-cover();
+    /// Show its cover whole and large.
+    callback show-picture();
+
+    property <image> cover-image: page.cover == "" ? @image-url("") : Library.cover(page.cover, Library.covers-ready);
+    /// Its content's inset from its sides; its color goes to them.
+    in property <length> pad: 24px;
+
+    accessible-role: groupbox;
+    accessible-label: "Album " + page.title + " by " + page.artist + ", " + page.detail;
+
+
+    VerticalLayout {
+        // The cover's color behind the header, darker towards its foot.
+        Rectangle {
+            height: 300px;
+            background: root.page.color;
+
+            // In two parts: a gradient's stop between its ends draws a line in Slint's
+            // software renderer.
+            Rectangle {
+                y: 0;
+                height: parent.height * 0.55;
+                background: @linear-gradient(180deg, root.page.color.brighter(30%) 0%, root.page.color 100%);
+            }
+            Rectangle {
+                y: parent.height * 0.55;
+                height: parent.height * 0.45;
+                background: @linear-gradient(180deg, root.page.color 0%, root.page.color.darker(15%) 100%);
+            }
+
+            HorizontalLayout {
+                padding: root.pad;
+                padding-top: 40px;
+                spacing: 24px;
+
+                Rectangle {
+                    width: 232px;
+                    height: 232px;
+                    y: parent.height - root.pad - self.height;
+                    border-radius: 6px;
+                    clip: true;
+                    background: #ffffff1a;
+                    drop-shadow-blur: 24px;
+                    drop-shadow-offset-y: 8px;
+                    drop-shadow-color: #00000066;
+
+                    if root.cover-image.width > 0: Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: root.cover-image;
+                        image-fit: cover;
+                    }
+                    // Its cover whole and large.
+                    if root.cover-image.width > 0: TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.show-picture(); }
+                    }
+                    if root.cover-image.width == 0: Icon {
+                        width: 64px;
+                        height: 64px;
+                        data: Icons.note;
+                        stroked: true;
+                        color: #ffffffb3;
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0;
+                    alignment: end;
+                    spacing: 8px;
+
+                    Text {
+                        text: "Album";
+                        font-size: 14px;
+                        font-weight: 600;
+                        color: #ffffff;
+                    }
+                    // Large, smaller for a long name, and cut short only when that is not
+                    // enough.
+                    Text {
+                        text: root.page.title;
+                        font-size: root.page.title.character-count <= 14 ? 72px
+                            : root.page.title.character-count <= 24 ? 56px
+                            : root.page.title.character-count <= 40 ? 40px
+                            : 30px;
+                        font-weight: 900;
+                        color: #ffffff;
+                        overflow: elide;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+
+                        Text {
+                            text: root.page.artist;
+                            font-size: 15px;
+                            font-weight: 700;
+                            color: #ffffff;
+
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { Library.open-album-artist(); }
+                            }
+                        }
+                        Text {
+                            text: " · " + root.page.detail;
+                            font-size: 15px;
+                            color: #ffffffcc;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+        // The color fades out under the buttons.
+        Rectangle {
+            height: 96px;
+            background: transparent;
+
+            HorizontalLayout {
+                padding-left: root.pad;
+                spacing: 12px;
+                alignment: start;
+
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.play;
+                    primary: true;
+                    size: 56px;
+                    label: "Play " + root.page.title;
+                    tooltip: "Play";
+                    clicked => { Library.play-all(); }
+                }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.shuffle;
+                    stroked: true;
+                    size: 44px;
+                    label: "Shuffle " + root.page.title;
+                    tooltip: "Shuffle";
+                    clicked => { Library.shuffle-all(); }
+                }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.plus;
+                    stroked: true;
+                    size: 44px;
+                    label: "Add " + root.page.title + " to Up Next";
+                    tooltip: "Add to Up Next";
+                    clicked => { Library.enqueue-all(); }
+                }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.heart;
+                    stroked: !root.page.favorite;
+                    checked: root.page.favorite;
+                    size: 44px;
+                    label: root.page.favorite ? "Remove " + root.page.title + " from Favorites" : "Add " + root.page.title + " to Favorites";
+                    tooltip: root.page.favorite ? "Remove from Favorites" : "Add to Favorites";
+                    clicked => { Library.toggle-album-favorite(); }
+                }
+                album-more := IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.more;
+                    size: 44px;
+                    label: "More for " + root.page.title;
+                    tooltip: "More";
+                    clicked => { album-menu.show(); }
+                }
+            }
+        }
+        album-menu := PopupWindow {
+            x: album-more.absolute-position.x - root.absolute-position.x;
+            y: album-more.absolute-position.y - root.absolute-position.y + album-more.height;
+            width: 220px;
+
+            MenuSurface {
+                VerticalLayout {
+                    padding: 6px;
+
+                    MenuRow {
+                        text: "Choose cover…";
+                        activated => { root.choose-cover(); }
+                    }
+                    MenuRow {
+                        text: "Fix match…";
+                        activated => { root.fix-match(); }
+                    }
+                }
+            }
+        }
+        // The track table's heading.
+        HorizontalLayout {
+            height: 36px;
+            padding-left: root.pad + 12px;
+            padding-right: root.pad + 12px;
+            spacing: 16px;
+
+            Text {
+                width: 30px;
+                text: "#";
+                font-size: 14px;
+                color: Theme.text-secondary;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+            // As the rows' columns share the width.
+            Text {
+                horizontal-stretch: 5;
+                min-width: 0;
+                preferred-width: 0;
+                text: "Title";
+                font-size: 14px;
+                color: Theme.text-secondary;
+                vertical-alignment: center;
+            }
+            Text {
+                horizontal-stretch: 2;
+                min-width: 60px;
+                preferred-width: 0;
+                text: "Plays";
+                font-size: 14px;
+                color: Theme.text-secondary;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                // Wide when the page is: a narrow one gives the title the room.
+                horizontal-stretch: max(0, min(4, (root.width - 800px) / 100px));
+                min-width: 56px;
+                preferred-width: 0;
+
+                Icon {
+                    x: parent.width - self.width;
+                    width: 16px;
+                    height: 16px;
+                    data: Icons.clock;
+                    stroked: true;
+                    color: Theme.text-secondary;
+                }
+            }
+            // Over the add buttons.
+            Rectangle { width: 30px; }
+        }
+        Rectangle {
+            x: root.pad;
+            width: root.width - 2 * root.pad;
+            height: 1px;
+            background: Theme.divider;
+        }
+    }
+}
+
+/// A track on an album's page: its number (a play button under the pointer, bars while it
+/// plays), title and artist, plays and length.
+component AlbumTrackRow inherits Rectangle {
+    in property <LibraryRow> entry;
+    in property <int> index;
+    in property <bool> cursor;
+    in property <bool> playing;
+    callback pressed();
+    /// A right-click, at this point in the window.
+    callback context-menu(length, length);
+    callback activated();
+
+    accessible-role: list-item;
+    accessible-label: entry.title + ", " + entry.artist + (entry.duration == "" ? "" : ", " + entry.duration);
+    accessible-action-default => { root.activated(); }
+
+    Rectangle {
+        x: 24px;
+        width: parent.width - 48px;
+        border-radius: 6px;
+        background: root.cursor ? Theme.selection : (touch.has-hover ? Theme.hover : transparent);
+    }
+    // Around the row's buttons, so the row stays hovered while the pointer is on one.
+    touch := TouchArea {
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
+                root.pressed();
+                root.context-menu(root.absolute-position.x + self.mouse-x, root.absolute-position.y + self.mouse-y);
+            }
+        }
+        clicked => { root.pressed(); }
+        double-clicked => { root.activated(); }
+
+        HorizontalLayout {
+            padding-left: 36px;
+            padding-right: 36px;
+            spacing: 16px;
+
+            Rectangle {
+                width: 30px;
+
+                if root.playing: Icon {
+                    x: parent.width - self.width / 2 - 4px;
+                    width: 16px;
+                    height: 16px;
+                    data: Icons.spectrum;
+                    stroked: true;
+                    color: Theme.accent;
+                }
+                if !root.playing && touch.has-hover: IconButton {
+                    x: parent.width - self.width / 2 - 4px;
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.play;
+                    size: 28px;
+                    label: "Play " + root.entry.title;
+                    clicked => { root.activated(); }
+                }
+                if !root.playing && !touch.has-hover: Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.entry.number;
+                    font-size: 15px;
+                    color: Theme.text-secondary;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+            }
+            // The columns share the width as the heading's do: the title five parts, the plays
+            // two, ending two thirds of the way, and the length four, at the end.
+            VerticalLayout {
+                horizontal-stretch: 5;
+                min-width: 0;
+                preferred-width: 0;
+                alignment: center;
+                spacing: 2px;
+
+                Text {
+                    text: root.entry.title;
+                    font-size: 16px;
+                    font-weight: 600;
+                    color: root.playing ? Theme.accent : Theme.text;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.entry.artist;
+                    font-size: 14px;
+                    color: Theme.text-secondary;
+                    overflow: elide;
+                }
+            }
+            Text {
+                horizontal-stretch: 2;
+                min-width: 60px;
+                preferred-width: 0;
+                text: root.entry.plays;
+                font-size: 14px;
+                color: Theme.text-secondary;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+            Text {
+                // Wide when the page is: a narrow one gives the title the room.
+                horizontal-stretch: max(0, min(4, (root.width - 800px) / 100px));
+                min-width: 56px;
+                preferred-width: 0;
+                text: root.entry.duration;
+                font-size: 14px;
+                color: Theme.text-secondary;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+            // Its menu, under the pointer: the same as a right-click's.
+            IconButton {
+                y: (parent.height - self.height) / 2;
+                opacity: touch.has-hover ? 1 : 0;
+                icon: Icons.more;
+                size: 30px;
+                label: "More for " + root.entry.title;
+                tooltip: "More";
+                clicked => {
+                    root.pressed();
+                    root.context-menu(self.absolute-position.x + self.width, self.absolute-position.y + self.height);
+                }
+            }
+        }
+    }
+}
+
+/// An album in an artist's discography, over its tracks: cover, title, year and tracks, and
+/// buttons to play it or add it to Up Next.
+component DiscographyAlbum inherits Rectangle {
+    in property <LibraryRow> entry;
+    in property <int> index;
+    callback opened();
+
+    property <image> cover-image: entry.cover == "" ? @image-url("") : Library.cover(entry.cover, Library.covers-ready);
+
+    accessible-role: list-item;
+    accessible-label: entry.title + ", " + entry.detail;
+
+    HorizontalLayout {
+        padding-left: 20px;
+        padding-right: 20px;
+        padding-top: 32px;
+        padding-bottom: 16px;
+        spacing: 20px;
+
+        Rectangle {
+            width: 136px;
+            height: 136px;
+            border-radius: 6px;
+            clip: true;
+            background: Theme.surface;
+
+            if root.cover-image.width > 0: Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.cover-image;
+                image-fit: cover;
+            }
+            if root.cover-image.width == 0: Icon {
+                width: 40px;
+                height: 40px;
+                data: Icons.note;
+                stroked: true;
+                color: Theme.text-secondary;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.opened(); }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 6px;
+
+            Text {
+                text: root.entry.title;
+                font-size: 26px;
+                font-weight: 700;
+                color: Theme.text;
+                overflow: elide;
+
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.opened(); }
+                }
+            }
+            Text {
+                text: "Album · " + root.entry.detail;
+                font-size: 14px;
+                color: Theme.text-secondary;
+            }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                padding-top: 8px;
+
+                IconButton {
+                    icon: Icons.play;
+                    primary: true;
+                    size: 40px;
+                    label: "Play " + root.entry.title;
+                    tooltip: "Play";
+                    clicked => { Library.play(root.index); }
+                }
+                IconButton {
+                    icon: Icons.plus;
+                    stroked: true;
+                    size: 40px;
+                    label: "Add " + root.entry.title + " to Up Next";
+                    tooltip: "Add to Up Next";
+                    clicked => { Library.enqueue(root.index); }
+                }
+            }
+        }
+    }
+}
+
+/// What a match of a search is, as its rows say: "Artist", "Album · Pink Floyd" and so on.
+global Matches {
+    public pure function kind(entry: LibraryRow) -> string {
+        return entry.kind == "artist" ? "Artist"
+            : entry.kind == "album" ? "Album" + (entry.artist == "" ? "" : " · " + entry.artist)
+            : entry.kind == "genre" ? "Genre"
+            : entry.kind == "playlist" ? entry.detail
+            : "Song" + (entry.artist == "" ? "" : " · " + entry.artist);
+    }
+}
+
+/// A match under the search field: its picture, name and what it is.
+component SuggestionRow inherits Rectangle {
+    in property <LibraryRow> entry;
+    callback clicked();
+
+    property <image> cover-image: entry.cover == "" ? @image-url("") : Library.cover(entry.cover, Library.covers-ready);
+
+    height: 52px;
+    border-radius: 6px;
+    background: touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.entry.title + ", " + Matches.kind(root.entry);
+    accessible-action-default => { root.clicked(); }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 12px;
+
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 40px;
+            height: 40px;
+            border-radius: root.entry.kind == "artist" ? 20px : 4px;
+            background: Theme.track;
+            clip: true;
+
+            if root.cover-image.width > 0: Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.cover-image;
+                image-fit: cover;
+            }
+            if root.cover-image.width == 0: Icon {
+                width: 18px;
+                height: 18px;
+                data: root.entry.kind == "artist" ? Icons.artist
+                    : root.entry.kind == "playlist" ? Icons.playlist
+                    : root.entry.kind == "genre" ? Icons.genre
+                    : Icons.note;
+                stroked: true;
+                color: Theme.text-secondary;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            min-width: 0;
+            spacing: 2px;
+
+            Text {
+                text: root.entry.title;
+                font-size: 15px;
+                font-weight: 600;
+                color: Theme.text;
+                overflow: elide;
+            }
+            Text {
+                text: Matches.kind(root.entry);
+                font-size: 13px;
+                color: Theme.text-secondary;
+                overflow: elide;
+            }
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// The best matches of what is typed, under the search field; and all of them.
+export component SuggestionList inherits MenuSurface {
+    callback opened(int);
+    callback all();
+
+    VerticalLayout {
+        padding: 6px;
+
+        for row[i] in Library.suggestions: SuggestionRow {
+            entry: row;
+            clicked => { root.opened(i); }
+        }
+        MenuDivider { }
+        MenuRow {
+            text: "Show all results";
+            activated => { root.all(); }
+        }
+    }
+}
+
+/// A song of a search's page: its cover, title, artist and length.
+component SearchSongRow inherits Rectangle {
+    in property <LibraryRow> entry;
+    in property <bool> cursor;
+    callback activated();
+    callback context-menu(length, length);
+
+    property <image> cover-image: entry.cover == "" ? @image-url("") : Library.cover(entry.cover, Library.covers-ready);
+
+    height: 56px;
+    border-radius: 6px;
+    background: root.cursor ? Theme.selection : touch.has-hover ? Theme.hover : transparent;
+    accessible-role: list-item;
+    accessible-label: root.entry.title + ", " + root.entry.artist;
+    accessible-action-default => { root.activated(); }
+
+    touch := TouchArea {
+        double-clicked => { root.activated(); }
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
+                root.context-menu(root.absolute-position.x + self.mouse-x, root.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 12px;
+        spacing: 12px;
+
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 40px;
+            height: 40px;
+            background: Theme.track;
+
+            if root.cover-image.width > 0: Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.cover-image;
+                image-fit: cover;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            min-width: 0;
+            spacing: 2px;
+
+            Text {
+                text: root.entry.title;
+                font-size: 15px;
+                font-weight: 600;
+                color: Theme.text;
+                overflow: elide;
+            }
+            Text {
+                text: root.entry.artist;
+                font-size: 14px;
+                color: Theme.text-secondary;
+                overflow: elide;
+            }
+        }
+        Text {
+            text: root.entry.duration;
+            font-size: 14px;
+            color: Theme.text-secondary;
+            vertical-alignment: center;
+        }
+    }
+}
+
+/// The best match of all on a search's page, large.
+component TopResult inherits Rectangle {
+    in property <LibraryRow> entry;
+    callback activated();
+
+    property <image> cover-image: entry.cover == "" ? @image-url("") : Library.cover(entry.cover, Library.covers-ready);
+
+    border-radius: 10px;
+    background: touch.has-hover ? Theme.pressed : Theme.hover;
+    accessible-role: button;
+    accessible-label: root.entry.title + ", " + Matches.kind(root.entry);
+    accessible-action-default => { root.activated(); }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.activated(); }
+    }
+    VerticalLayout {
+        padding: 20px;
+        spacing: 14px;
+        alignment: start;
+
+        Rectangle {
+            width: 100px;
+            height: 100px;
+            border-radius: root.entry.kind == "artist" ? 50px : 6px;
+            background: Theme.track;
+            clip: true;
+
+            if root.cover-image.width > 0: Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.cover-image;
+                image-fit: cover;
+            }
+        }
+        Text {
+            text: root.entry.title;
+            font-size: 30px;
+            font-weight: 800;
+            color: Theme.text;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            alignment: start;
+
+            Rectangle {
+                height: 26px;
+                width: kind.preferred-width + 20px;
+                border-radius: 13px;
+                background: Theme.background;
+
+                kind := Text {
+                    text: Matches.kind(root.entry);
+                    font-size: 13px;
+                    font-weight: 600;
+                    color: Theme.text;
+                }
+            }
+        }
+    }
+}
+
+/// A search's page of every kind of match: the best of all and the songs, then a row of each
+/// other kind.
+component SearchPage inherits ScrollView {
+    callback activate(int);
+    callback open-menu(int, length, length);
+    in property <int> cursor;
+
+    property <length> tile: 160px;
+    property <length> gap: 20px;
+    /// The page's width, at most [`Page.widest`] in the middle of a wide window.
+    property <length> page-width: root.visible-width - 48px - 2 * Page.beside(root.visible-width - 48px, Page.widest);
+    property <int> fit: max(1, floor((self.page-width + self.gap) / (self.tile + self.gap)));
+
+    VerticalLayout {
+        width: root.visible-width;
+        alignment: start;
+        padding: 24px;
+        padding-left: 24px + Page.beside(root.visible-width - 48px, Page.widest);
+        padding-right: 24px + Page.beside(root.visible-width - 48px, Page.widest);
+        spacing: 32px;
+
+        if Library.search-top >= 0 || Library.search-songs.count > 0: HorizontalLayout {
+            spacing: 24px;
+            height: 48px + 4 * 56px;
+
+            if Library.search-top >= 0: VerticalLayout {
+                width: min(420px, (root.page-width - 24px) * 0.45);
+                spacing: 12px;
+
+                Text {
+                    height: 36px;
+                    text: "Top result";
+                    font-size: 22px;
+                    font-weight: 700;
+                    color: Theme.text;
+                }
+                TopResult {
+                    vertical-stretch: 1;
+                    entry: Library.rows[Library.search-top];
+                    activated => { root.activate(Library.search-top); }
+                }
+            }
+            if Library.search-songs.count > 0: VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 0;
+                alignment: start;
+
+                Text {
+                    height: 48px;
+                    text: "Songs";
+                    font-size: 22px;
+                    font-weight: 700;
+                    color: Theme.text;
+                    vertical-alignment: top;
+                }
+                for i in Library.search-songs.count: SearchSongRow {
+                    entry: Library.rows[Library.search-songs.first + i];
+                    cursor: root.cursor == Library.search-songs.first + i;
+                    activated => { root.activate(Library.search-songs.first + i); }
+                    context-menu(x, y) => { root.open-menu(Library.search-songs.first + i, x, y); }
+                }
+            }
+        }
+        for section in Library.search-sections: VerticalLayout {
+            spacing: 12px;
+
+            Text {
+                text: section.title;
+                font-size: 22px;
+                font-weight: 700;
+                color: Theme.text;
+            }
+            HorizontalLayout {
+                spacing: root.gap;
+                alignment: start;
+
+                for i in min(section.count, root.fit): AlbumTile {
+                    size: root.tile;
+                    entry: Library.rows[section.first + i];
+                    cursor: root.cursor == section.first + i;
+                    activated => { root.activate(section.first + i); }
+                    context-menu(x, y) => { root.open-menu(section.first + i, x, y); }
+                }
+            }
+        }
+        if Library.rows.length == 0: Text {
+            text: "Nothing in the library matches";
+            font-size: 16px;
+            color: Theme.text-secondary;
+        }
+    }
+}
+
+/// Letters down the side of a list, to jump to the first row each starts: clicked, or swept
+/// over with the mouse held down.
+/// Under an artist's page's filters, when they have no albums of the chosen kind.
+component ArtistPageEmpty inherits VerticalLayout {
+    in property <length> pad: 24px;
+    padding-left: root.pad;
+    padding-right: root.pad;
+    padding-top: 8px;
+    spacing: 4px;
+    alignment: start;
+
+    Text {
+        text: Library.album-filter == "albums" ? "No albums"
+            : Library.album-filter == "singles" ? "No singles or EPs"
+            : Library.album-filter == "compilations" ? "No compilations"
+            : "No albums";
+        font-size: 16px;
+        font-weight: 600;
+        color: Theme.text;
+    }
+    Text {
+        text: "Choose All to see every album.";
+        font-size: 15px;
+        color: Theme.text-secondary;
+        wrap: word-wrap;
+    }
+}
+
+component LetterBar inherits Rectangle {
+    callback jump(int);
+
+    property <length> letter-height: min(20px, (root.height - 16px) / max(1, Library.letters.length));
+    property <length> top: (root.height - self.letter-height * Library.letters.length) / 2;
+    property <int> hovered: touch.has-hover ? floor((touch.mouse-y - self.top) / self.letter-height) : -1;
+
+    accessible-role: AccessibleRole.list;
+    accessible-label: "Jump to a letter";
+
+    for jump[i] in Library.letters: Text {
+        x: 0;
+        y: root.top + i * root.letter-height;
+        width: root.width;
+        height: root.letter-height;
+        text: jump.letter;
+        font-size: 12px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        color: !jump.present ? Theme.text-secondary.with-alpha(0.35)
+            : i == root.hovered ? Theme.accent-text : Theme.text-secondary;
+        accessible-role: AccessibleRole.button;
+        accessible-label: "Jump to " + jump.letter;
+        accessible-action-default => { root.jump(jump.row); }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                root.jump-at(self.mouse-y);
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.jump-at(self.mouse-y);
+            }
+        }
+    }
+
+    function jump-at(y: length) {
+        let i = floor((y - root.top) / root.letter-height);
+        if (i >= 0 && i < Library.letters.length) {
+            root.jump(Library.letters[i].row);
+        }
+    }
+}
+
+export component LibraryPanel inherits FocusScope {
+    /// Ctrl/Cmd+F: move to the search field.
+    callback find();
+    /// The dialog for changing the artist whose page is shown, at a page of it: "general"
+    /// or "match".
+    callback edit-artist(string);
+    /// The dialogs for matching the artist or the album shown, and for choosing the album's
+    /// cover.
+    callback match-artist();
+    callback match-album();
+    callback choose-cover();
+    /// The dialog for changing the genre whose page is shown.
+    callback edit-genre();
+    /// Show another view: the playlist just made.
+    callback show-view(string);
+    /// The dialog for the library's folders, among the server's.
+    callback manage-folders();
+    /// Settings, on the Server tab.
+    callback show-server();
+
+    /// Back and forward: how far down the list shown is scrolled, and scrolling it back there.
+    property <bool> shown: App.view == "library";
+    property <int> restores: App.restores;
+    changed shown => {
+        if (root.shown) {
+            root.stale-shown = Library.pending;
+            root.report-scroll();
+        }
+    }
+    // Scrolled back once the rows of where it goes back to are here.
+    changed restores => {
+        if (!Library.pending) {
+            root.restore-scroll();
+        }
+    }
+    // Something else opened: what was shown stays as it was until its rows are here, then
+    // it shows from the top, or where it was, going back or forward.
+    property <int> opens: Library.opens;
+    changed opens => {
+        if (App.restore-view == "library") {
+            root.restore-scroll();
+        } else {
+            root.start-over();
+        }
+    }
+    // Opened from another view while the rows are still those of what was open before:
+    // hidden until the rows of what is open now are here, so the old ones do not flash.
+    property <bool> stale-shown;
+    property <bool> pending: Library.pending;
+    changed pending => {
+        if (!root.pending) {
+            root.stale-shown = false;
+        }
+    }
+    opacity: root.stale-shown ? 0 : 1;
+    // Opened from elsewhere, as the album of the track playing: from the top, or at its row.
+    property <int> reveals: Library.reveals;
+    changed reveals => {
+        root.start-over();
+        if (Library.reveal-row >= 0) {
+            root.cursor = Library.reveal-row;
+            root.reveal(Library.reveal-row);
+        }
+        root.focus();
+    }
+
+    function report-scroll() {
+        App.scroll = -(root.search-page-shown ? search-page.content-y
+            : root.grid-shown ? grid.content-y
+            : root.table-shown ? table.content-y
+            : root.discography-shown ? discography.content-y
+            : root.album-shown ? album.content-y
+            : list.content-y);
+    }
+
+    // Scrolled back once more after the page is laid out: until then a page just shown has
+    // no height, and where it was would be beyond its end.
+    restore-again := Timer {
+        interval: 1ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.scroll-back();
+        }
+    }
+
+    function restore-scroll() {
+        if (App.restore-view != "library") {
+            return;
+        }
+        root.scroll-back();
+        restore-again.running = true;
+    }
+
+    function scroll-back() {
+        if (root.search-page-shown) {
+            search-page.content-y = -App.restore-scroll;
+        } else if (root.grid-shown) {
+            grid.content-y = -App.restore-scroll;
+        } else if (root.table-shown) {
+            table.content-y = -App.restore-scroll;
+        } else if (root.discography-shown) {
+            discography.content-y = -App.restore-scroll;
+        } else if (root.album-shown) {
+            album.content-y = -App.restore-scroll;
+        } else {
+            list.content-y = -App.restore-scroll;
+        }
+    }
+
+    /// The row a right-click opened the menu for, and where, in this component.
+    property <int> menu-row: -1;
+    property <length> menu-x;
+    property <length> menu-y;
+    /// Whether a row's menu opens to the left of where it was asked for: no room to the right
+    /// for it and the playlists beside it.
+    property <bool> menu-left: root.menu-x + 504px > root.width;
+
+    function open-menu(row: int, x: length, y: length) {
+        root.menu-row = row;
+        root.menu-x = x - root.absolute-position.x;
+        root.menu-y = y - root.absolute-position.y;
+        row-menu.show();
+    }
+
+    /// Row the keyboard acts on, or -1.
+    // A click elsewhere in the window takes the keyboard, and lets go of the row it was on.
+    focus-changed-event(reason) => {
+        if (!self.has-focus) {
+            root.cursor = -1;
+        }
+    }
+    property <int> cursor: -1;
+    property <bool> grid-shown: Library.layout == "grid";
+    property <bool> table-shown: Library.layout == "table";
+    property <bool> search-page-shown: Library.layout == "search";
+    property <bool> discography-shown: Library.layout == "discography";
+    /// An album's tracks, under the album's own page.
+    property <bool> album-shown: Library.album-page.shown && !grid-shown && !table-shown && !discography-shown;
+    property <bool> list-shown: !grid-shown && !table-shown && !discography-shown && !album-shown && !search-page-shown;
+    property <length> album-page-head-height: 300px + 96px + 37px;
+    property <length> album-row-height: 56px;
+    /// The room under an album's or artist's tracks: as much as over the page's heading.
+    property <length> page-foot: 40px;
+    /// An artist's discography's albums and tracks, one under the other.
+    property <int> discography-albums: Library.rows.length == 0 ? 0
+        : Library.rows[Library.rows.length - 1].albums-before + (Library.rows[Library.rows.length - 1].kind == "album" ? 1 : 0);
+    property <length> discography-rows-height: root.discography-albums * root.album-head-height
+        + (Library.rows.length - root.discography-albums) * root.album-row-height;
+    /// An artist's page over their albums; its height, by what it holds.
+    property <bool> artist-page-shown: Library.artist-page.shown && (grid-shown || discography-shown);
+    property <int> head-lines: artist-page-shown ? 1 : 0;
+    /// An artist's page whose chosen kind of album they have none of: said under the filters.
+    property <bool> artist-page-empty: root.artist-page-shown && Library.rows.length == 0;
+    property <length> artist-page-empty-height: 96px;
+    // An artist's albums switched between the grid and the list keep the page where it was, as
+    // far as its head goes: the head does not move.
+    changed discography-shown => {
+        if (root.discography-shown && root.artist-page-shown) {
+            discography.content-y = max(grid.content-y, -root.artist-head-height);
+        }
+    }
+    changed grid-shown => {
+        if (root.grid-shown && root.artist-page-shown) {
+            grid.content-y = max(discography.content-y, -root.artist-head-height);
+        }
+    }
+    property <length> artist-head-height: 340px + 88px
+        + (Library.artist-page.summary != "" ? 150px : 0)
+        + (Library.popular.length > 0 ? 48px + Library.popular.length * 56px + (Library.artist-page.popular-count > 5 ? 40px : 0) : 0)
+        + 56px
+        + (Library.album-filters.length > 0 ? 44px : 0);
+    /// Over the artists, and an artist's albums: how they are ordered and shown. The artist's
+    /// page has these in its albums' heading.
+    property <bool> options-shown: ((Library.album-options || Library.artist-options || Library.albums-options || Library.playlists-options) && !artist-page-shown) || Library.search-shown;
+    /// Whether a section's title shows over it, as "Albums" and how many: not on a page with
+    /// a heading of its own, nor a search's.
+    property <bool> titled: !root.album-shown && !root.artist-page-shown && !Library.search-shown;
+    property <length> options-height: root.titled ? 84px : options-shown ? 44px : 0;
+    property <length> album-head-height: 188px;
+    /// Recently Played and Most Played show when or how often each track was played.
+    property <bool> played-column: Library.rows.length > 0 && Library.rows[0].played != "";
+    property <bool> history-shown: Library.query == "" && (Library.section == "recently-played" || Library.section == "most-played");
+
+    property <length> list-row-height: 48px;
+    /// Where the sort and view menu opens, its right edge and top: under the button it was
+    /// opened from.
+    property <length> options-right: root.width - 20px;
+    property <length> options-bottom: root.options-height - 2px;
+
+    /// Opens the sort and view menu under the button at `right` and `bottom` in the window;
+    /// with them negative, under the one over the page.
+    function show-options(right: length, bottom: length) {
+        if (right < 0) {
+            root.options-right = root.width - 20px - root.beside;
+            root.options-bottom = root.options-height - 2px;
+        } else {
+            root.options-right = right - root.absolute-position.x;
+            root.options-bottom = bottom - root.absolute-position.y + 4px;
+        }
+        options-menu.show();
+    }
+    /// The space beside a list's or a grid's content in a wide window, on each side (see
+    /// `Page`). Album, artist and playlist pages fill the width, as their headings do.
+    property <length> beside: Page.beside(root.width - root.letters-width - 48px, Page.widest);
+    /// The letters beside the artists or albums, when shown.
+    property <length> letters-width: Library.letters.length > 0 && (root.grid-shown || root.list-shown) ? 28px : 0;
+    property <length> table-row-height: 34px;
+    // The grid fits as many columns of at least `tile-min` as it can, and stretches them to fill
+    // the width.
+    // An artist's page fills the width, as album and playlist pages do; the grids of the
+    // library's sections keep to the middle (see `Page`).
+    property <length> grid-pad: 24px + (root.artist-page-shown ? 0 : root.beside);
+    property <length> grid-gap: 20px;
+    property <length> tile-min: 150px;
+    property <int> columns: max(1, floor((grid.visible-width - 2 * grid-pad + grid-gap) / (tile-min + grid-gap)));
+    property <length> tile-size: (grid.visible-width - 2 * grid-pad - (columns - 1) * grid-gap) / columns;
+    property <length> grid-line-height: tile-size + 48px + grid-gap;
+    /// Room over the first line of a section's grid; an artist's page has its heading there.
+    property <length> grid-top: root.head-lines == 0 ? 24px : 0;
+    property <int> grid-lines: floor((Library.rows.length + columns - 1) / columns);
+
+    /// Rows in a page, for Page Up and Page Down.
+    property <int> page: grid-shown ? columns * max(1, floor(grid.visible-height / grid-line-height))
+        : table-shown ? max(1, floor(table.visible-height / table-row-height) - 1)
+        : max(1, floor(list.visible-height / list-row-height) - 1);
+
+    /// Moves the keyboard to another row and scrolls to it.
+    function move(delta: int) {
+        if (Library.rows.length == 0) {
+            return;
+        }
+        root.cursor = max(0, min(Library.rows.length - 1, root.cursor + delta));
+        root.focus();
+        root.reveal(root.cursor);
+    }
+
+    /// Scrolls `row` to the top, leaving the keyboard where it is.
+    function jump-to(row: int) {
+        if (row < 0 || row >= Library.rows.length) {
+            return;
+        }
+        if (root.grid-shown) {
+            grid.content-y = -min(max(0, grid.content-height - grid.visible-height), root.head-lines * root.artist-head-height + (row >= root.columns ? root.grid-top : 0) + floor(row / root.columns) * root.grid-line-height);
+        } else if (root.list-shown) {
+            list.content-y = -min(max(0, list.content-height - list.visible-height), row * root.list-row-height);
+        }
+        root.focus();
+    }
+
+    /// Scrolls just enough to show `row`.
+    function reveal(row: int) {
+        if (row < 0) {
+            return;
+        }
+        if (root.grid-shown) {
+            grid.content-y = root.scrolled-to(grid.content-y, grid.visible-height, root.head-lines * root.artist-head-height + (row >= root.columns ? root.grid-top : 0) + floor(row / root.columns) * root.grid-line-height, root.grid-line-height);
+        } else if (root.table-shown) {
+            table.content-y = root.scrolled-to(table.content-y, table.visible-height, row * root.table-row-height, root.table-row-height);
+        } else if (root.discography-shown) {
+            // Albums and tracks differ in height; the keyboard row is shown where it is.
+        } else if (root.album-shown) {
+            album.content-y = root.scrolled-to(album.content-y, album.visible-height, root.album-page-head-height + row * root.album-row-height, root.album-row-height);
+        } else {
+            list.content-y = root.scrolled-to(list.content-y, list.visible-height, row * root.list-row-height, root.list-row-height);
+        }
+    }
+
+    /// The scroll offset (`content-y`) that shows the span from `top`, `height` high, moving
+    /// as little as possible.
+    pure function scrolled-to(content-y: length, visible-height: length, top: length, height: length) -> length {
+        // Before the first layout the view has no height, and every row would look hidden.
+        if (visible-height <= 0) {
+            return content-y;
+        }
+        if (top < -content-y) {
+            return -top;
+        }
+        if (top + height > -content-y + visible-height) {
+            return -(top + height - visible-height);
+        }
+        content-y
+    }
+
+    /// A new list: shown from the top, without a keyboard row. New search results too, so
+    /// Enter plays the first of them and not the row the keyboard was on in the old ones.
+    public function start-over() {
+        root.cursor = -1;
+        list.content-y = 0;
+        table.content-y = 0;
+        grid.content-y = 0;
+        discography.content-y = 0;
+        album.content-y = 0;
+        search-page.content-y = 0;
+    }
+
+    /// Opens an artist, album or genre, or plays a track.
+    public function activate(row: int) {
+        if (row < 0 || row >= Library.rows.length) {
+            return;
+        }
+        // Opening it shows its page from the top, once it is here (see `opens`).
+        if (Library.rows[row].kind == "track") {
+            root.cursor = row;
+        }
+        Library.activate(row);
+    }
+
+    /// Enter in the search field: the row the keyboard is on, else the first.
+    public function activate-current() {
+        root.activate(max(0, root.cursor));
+    }
+
+    public function back() {
+        Library.back();
+    }
+
+    /// A section chosen in the navigation.
+    public function show(section: string) {
+        Library.show(section);
+    }
+
+    key-pressed(event) => {
+        if (event.text == Key.UpArrow) {
+            root.move(root.grid-shown ? -root.columns : -1);
+        } else if (event.text == Key.DownArrow) {
+            root.move(root.grid-shown ? root.columns : 1);
+        } else if (event.text == Key.LeftArrow && root.grid-shown && !event.modifiers.alt) {
+            root.move(-1);
+        } else if (event.text == Key.RightArrow && root.grid-shown) {
+            root.move(1);
+        } else if (event.text == Key.PageUp) {
+            root.move(-root.page);
+        } else if (event.text == Key.PageDown) {
+            root.move(root.page);
+        } else if (event.text == Key.Return) {
+            root.activate(root.cursor);
+        } else if ((event.modifiers.control || event.modifiers.meta) && (event.text == "f" || event.text == "F")) {
+            root.find();
+        } else {
+            return reject;
+        }
+        accept
+    }
+
+    // All three views always exist, so the functions above can reach them; the ones not
+    // shown get no rows.
+    // Under the rows: a click beside them lets go of the row the keyboard is on.
+    TouchArea {
+        clicked => { root.cursor = -1; }
+    }
+
+    list := ListView {
+        visible: root.list-shown;
+        x: 0;
+        y: root.options-height;
+        width: root.width - root.letters-width;
+        height: root.height - root.options-height;
+        changed content-y => {
+            if (root.shown) {
+                root.report-scroll();
+            }
+        }
+
+        for row[i] in root.list-shown ? Library.rows : []: Rectangle {
+            height: root.list-row-height;
+
+            LibraryRowView {
+                x: root.beside;
+                width: parent.width - 2 * root.beside;
+                entry: row;
+                index: i;
+                cursor: i == root.cursor;
+                playing: i == Library.playing-row;
+                pressed => {
+                    root.cursor = i;
+                    root.focus();
+                }
+                activated => { root.activate(i); }
+                context-menu(x, y) => { root.open-menu(i, x, y); }
+            }
+        }
+    }
+
+    // A search's page of every kind of match; kept while hidden, so going back to it finds it
+    // scrolled where it was.
+    search-page := SearchPage {
+        visible: root.search-page-shown;
+        y: root.options-height;
+        height: root.height - root.options-height;
+        changed content-y => {
+            if (root.shown) {
+                root.report-scroll();
+            }
+        }
+        cursor: root.cursor;
+        activate(row) => { root.activate(row); }
+        open-menu(row, x, y) => { root.open-menu(row, x, y); }
+    }
+
+    VerticalLayout {
+        visible: root.table-shown;
+        y: root.options-height;
+        height: root.height - root.options-height;
+
+        if root.table-shown && Library.rows.length > 0: HorizontalLayout {
+            padding-left: root.beside;
+            padding-right: root.beside;
+
+            TrackTableHeader {
+                played-label: !root.played-column ? "" : Library.section == "most-played" ? "Plays" : "Last played";
+            }
+        }
+        table := ListView {
+            changed content-y => {
+                if (root.shown) {
+                    root.report-scroll();
+                }
+            }
+
+            for row[i] in root.table-shown ? Library.rows : []: Rectangle {
+                height: root.table-row-height;
+
+                TrackTableRow {
+                    x: root.beside;
+                    width: parent.width - 2 * root.beside;
+                    played-column: root.played-column;
+                    entry: row;
+                    index: i;
+                    cursor: i == root.cursor;
+                    playing: i == Library.playing-row;
+                    pressed => {
+                        root.cursor = i;
+                        root.focus();
+                    }
+                    activated => { root.activate(i); }
+                    context-menu(x, y) => { root.open-menu(i, x, y); }
+                }
+            }
+        }
+    }
+
+    // The page's color fading out from under its heading, behind its buttons and first
+    // rows, scrolling with them.
+    if root.grid-shown && root.artist-page-shown: Rectangle {
+        x: grid.x;
+        y: grid.y;
+        width: grid.width;
+        height: grid.height;
+        clip: true;
+
+        // In two parts, as a gradient's stop between its ends draws a line.
+        Rectangle {
+            y: grid.content-y + 340px;
+            height: 144px;
+            background: @linear-gradient(180deg, Library.artist-page.color.darker(35%) 0%, Library.artist-page.color.darker(35%).with-alpha(0.55) 100%);
+        }
+        Rectangle {
+            y: grid.content-y + 340px + 144px;
+            height: 176px;
+            background: @linear-gradient(180deg, Library.artist-page.color.darker(35%).with-alpha(0.55) 0%, Library.artist-page.color.darker(35%).with-alpha(0) 100%);
+        }
+    }
+
+    // Placed exactly, rows of different heights and all: a list view would guess where its
+    // rows are from their average height, and the page would not scroll back where it was.
+    grid := ScrollView {
+        visible: root.grid-shown;
+        x: 0;
+        y: root.options-height;
+        width: root.width - root.letters-width;
+        height: root.height - root.options-height;
+        content-width: self.visible-width;
+        content-height: root.grid-shown ? root.head-lines * root.artist-head-height + root.grid-top + root.grid-lines * root.grid-line-height
+            + (root.artist-page-empty ? root.artist-page-empty-height : 0) : 0;
+        changed content-y => {
+            if (root.shown) {
+                root.report-scroll();
+            }
+        }
+
+        if root.artist-page-empty: ArtistPageEmpty {
+            x: 0;
+            y: root.head-lines * root.artist-head-height;
+            width: grid.visible-width;
+            height: root.artist-page-empty-height;
+        }
+        // The artist's page first, when their albums are shown.
+        for line in root.grid-shown ? root.grid-lines + root.head-lines : 0: grid-line := Rectangle {
+            property <int> tiles: line - root.head-lines;
+            // Only the rows near those shown are made, as a long list's would be too many.
+            property <bool> near: self.y + self.height > -grid.content-y - grid.visible-height
+                && self.y < -grid.content-y + 2 * grid.visible-height;
+
+            x: 0;
+            width: grid.visible-width;
+            y: line < root.head-lines ? 0
+                : root.head-lines * root.artist-head-height + (self.tiles > 0 ? root.grid-top : 0) + self.tiles * root.grid-line-height;
+            height: line < root.head-lines ? root.artist-head-height
+                : root.grid-line-height + (self.tiles == 0 ? root.grid-top : 0);
+
+            if line < root.head-lines: ArtistPageHead {
+                page: Library.artist-page;
+                options(right, bottom) => { root.show-options(right, bottom); }
+                edit => {
+                    if (Library.artist-page.kind == "genre") {
+                        root.edit-genre();
+                    } else {
+                        root.edit-artist("general");
+                    }
+                }
+                fix-match => { root.match-artist(); }
+                read-more => { bio-popup.show(); }
+                show-picture => {
+                    root.picture-of-album = false;
+                    picture-popup.show();
+                }
+            }
+            if grid-line.near && line >= root.head-lines: HorizontalLayout {
+                padding-left: root.grid-pad;
+                padding-top: grid-line.tiles == 0 ? root.grid-top : 0;
+                spacing: root.grid-gap;
+                alignment: start;
+
+                for column in root.columns: AlbumTile {
+                    property <int> index: grid-line.tiles * root.columns + column;
+
+                    visible: self.index < Library.rows.length;
+                    size: root.tile-size;
+                    entry: Library.rows[self.index];
+                    cursor: self.index == root.cursor;
+                    pressed => {
+                        root.cursor = self.index;
+                        root.focus();
+                    }
+                    activated => { root.activate(self.index); }
+                    context-menu(x, y) => { root.open-menu(self.index, x, y); }
+                }
+            }
+        }
+    }
+
+    // Beside the artists or albums, in the order of their names: a letter jumps to the first
+    // whose name starts with it.
+    if root.letters-width > 0: LetterBar {
+        x: root.width - root.letters-width;
+        y: root.options-height;
+        width: root.letters-width;
+        height: root.height - root.options-height;
+        jump(row) => { root.jump-to(row); }
+    }
+
+    // The page's color fading out from under its heading, behind its buttons and first
+    // rows, scrolling with them.
+    if root.album-shown: Rectangle {
+        x: album.x;
+        y: album.y;
+        width: album.width;
+        height: album.height;
+        clip: true;
+
+        // In two parts, as a gradient's stop between its ends draws a line.
+        Rectangle {
+            y: album.content-y + 300px;
+            height: 144px;
+            background: @linear-gradient(180deg, Library.album-page.color.darker(35%) 0%, Library.album-page.color.darker(35%).with-alpha(0.55) 100%);
+        }
+        Rectangle {
+            y: album.content-y + 300px + 144px;
+            height: 176px;
+            background: @linear-gradient(180deg, Library.album-page.color.darker(35%).with-alpha(0.55) 0%, Library.album-page.color.darker(35%).with-alpha(0) 100%);
+        }
+    }
+
+    // An album's tracks under its page, which scrolls with them.
+    album := ScrollView {
+        visible: root.album-shown;
+        content-width: self.visible-width;
+        content-height: root.album-shown ? root.album-page-head-height + Library.rows.length * root.album-row-height + root.page-foot : 0;
+        changed content-y => {
+            if (root.shown) {
+                root.report-scroll();
+            }
+        }
+
+        // Last, as much room under the tracks as the page has over its heading.
+        for index in root.album-shown ? Library.rows.length + 2 : 0: album-cell := Rectangle {
+            // Only the rows near those shown are made, as a long list's would be too many.
+            property <bool> near: self.y + self.height > -album.content-y - album.visible-height
+                && self.y < -album.content-y + 2 * album.visible-height;
+
+            x: 0;
+            width: album.visible-width;
+            y: index == 0 ? 0 : root.album-page-head-height + (index - 1) * root.album-row-height;
+            height: index == 0 ? root.album-page-head-height
+                : index > Library.rows.length ? root.page-foot : root.album-row-height;
+
+            if index == 0: AlbumPageHead {
+                page: Library.album-page;
+                fix-match => { root.match-album(); }
+                choose-cover => { root.choose-cover(); }
+                show-picture => {
+                    root.picture-of-album = true;
+                    Library.show-album-cover();
+                    picture-popup.show();
+                }
+            }
+            if album-cell.near && index > 0 && index <= Library.rows.length: AlbumTrackRow {
+                entry: Library.rows[index - 1];
+                index: index - 1;
+                cursor: index - 1 == root.cursor;
+                playing: index - 1 == Library.playing-row;
+                pressed => {
+                    root.cursor = index - 1;
+                    root.focus();
+                }
+                activated => { root.activate(index - 1); }
+                context-menu(x, y) => { root.open-menu(index - 1, x, y); }
+            }
+        }
+    }
+
+    // The page's color fading out from under its heading, behind its buttons and first
+    // rows, scrolling with them.
+    if root.discography-shown && root.artist-page-shown: Rectangle {
+        x: discography.x;
+        y: discography.y;
+        width: discography.width;
+        height: discography.height;
+        clip: true;
+
+        // In two parts, as a gradient's stop between its ends draws a line.
+        Rectangle {
+            y: discography.content-y + 340px;
+            height: 144px;
+            background: @linear-gradient(180deg, Library.artist-page.color.darker(35%) 0%, Library.artist-page.color.darker(35%).with-alpha(0.55) 100%);
+        }
+        Rectangle {
+            y: discography.content-y + 340px + 144px;
+            height: 176px;
+            background: @linear-gradient(180deg, Library.artist-page.color.darker(35%).with-alpha(0.55) 0%, Library.artist-page.color.darker(35%).with-alpha(0) 100%);
+        }
+    }
+
+    // An artist's albums, each followed by its tracks.
+    discography := ScrollView {
+        visible: root.discography-shown;
+        y: root.options-height;
+        height: root.height - root.options-height;
+        content-width: self.visible-width;
+        content-height: root.discography-shown ? root.head-lines * root.artist-head-height + root.discography-rows-height + root.page-foot
+            + (root.artist-page-empty ? root.artist-page-empty-height : 0) : 0;
+        changed content-y => {
+            if (root.shown) {
+                root.report-scroll();
+            }
+        }
+
+        if root.artist-page-empty: ArtistPageEmpty {
+            x: 0;
+            y: root.head-lines * root.artist-head-height;
+            width: discography.visible-width;
+            height: root.artist-page-empty-height;
+        }
+        // The artist's page first, then each album and its tracks.
+        // Last, as much room under the tracks as the page has over its heading.
+        for index in root.discography-shown ? Library.rows.length + root.head-lines + 1 : 0: cell := Rectangle {
+            property <int> i: index - root.head-lines;
+            property <bool> head: index < root.head-lines;
+            property <bool> foot: self.i >= Library.rows.length;
+            property <bool> album: !self.head && !self.foot && Library.rows[self.i].kind == "album";
+            property <int> albums-before: Library.rows[self.i].albums-before;
+            // Only the rows near those shown are made, as a long list's would be too many.
+            property <bool> near: self.y + self.height > -discography.content-y - discography.visible-height
+                && self.y < -discography.content-y + 2 * discography.visible-height;
+
+            x: 0;
+            width: discography.visible-width;
+            y: self.head ? 0
+                : root.head-lines * root.artist-head-height
+                    + (self.foot ? root.discography-rows-height
+                        : self.albums-before * root.album-head-height + (self.i - self.albums-before) * root.album-row-height);
+            height: self.head ? root.artist-head-height : self.foot ? root.page-foot
+                : self.album ? root.album-head-height : root.album-row-height;
+
+            if cell.head: ArtistPageHead {
+                page: Library.artist-page;
+                options(right, bottom) => { root.show-options(right, bottom); }
+                edit => {
+                    if (Library.artist-page.kind == "genre") {
+                        root.edit-genre();
+                    } else {
+                        root.edit-artist("general");
+                    }
+                }
+                fix-match => { root.match-artist(); }
+                read-more => { bio-popup.show(); }
+                show-picture => {
+                    root.picture-of-album = false;
+                    picture-popup.show();
+                }
+            }
+            if cell.near && cell.album: DiscographyAlbum {
+                entry: Library.rows[cell.i];
+                index: cell.i;
+                opened => { root.activate(cell.i); }
+            }
+            // Its tracks as an album's page shows them.
+            if cell.near && !cell.head && !cell.foot && !cell.album: AlbumTrackRow {
+                entry: Library.rows[cell.i];
+                index: cell.i;
+                cursor: cell.i == root.cursor;
+                playing: cell.i == Library.playing-row;
+                pressed => {
+                    root.cursor = cell.i;
+                    root.focus();
+                }
+                activated => { root.activate(cell.i); }
+                context-menu(x, y) => { root.open-menu(cell.i, x, y); }
+            }
+        }
+    }
+
+    // Over a search's matches: which kind of them.
+    if Library.search-shown: HorizontalLayout {
+        y: 0;
+        height: root.options-height;
+        padding-left: 24px + root.beside;
+        spacing: 8px;
+        alignment: start;
+
+        for chip in [
+            { name: "all", text: "All" },
+            { name: "artists", text: "Artists" },
+            { name: "albums", text: "Albums" },
+            { name: "playlists", text: "Playlists" },
+            { name: "genres", text: "Genres" },
+        ]: FilterChip {
+            y: (parent.height - self.height) / 2;
+            text: chip.text;
+            selected: Library.search-filter == chip.name;
+            clicked => {
+                root.start-over();
+                Library.set-search-filter(chip.name);
+            }
+        }
+    }
+    // The section's title, at the top of its page, its sort and view beside it.
+    if root.titled: VerticalLayout {
+        x: 24px + root.beside;
+        y: 0;
+        width: max(0, root.width / 2 - self.x);
+        height: root.options-height;
+        alignment: center;
+        spacing: 2px;
+
+        Text {
+            text: Library.title;
+            font-size: 28px;
+            font-weight: 800;
+            color: Theme.text;
+            overflow: elide;
+        }
+        if Library.subtitle != "" || Library.status != "": Text {
+            text: Library.subtitle != "" ? Library.subtitle : Library.status;
+            font-size: 14px;
+            color: Theme.text-secondary;
+            overflow: elide;
+        }
+    }
+    if root.options-shown && !Library.search-shown: HorizontalLayout {
+        y: 0;
+        height: root.options-height;
+        padding-right: 20px + root.beside;
+        spacing: 4px;
+        alignment: end;
+
+        if Library.playlists-options: TextButton {
+            y: (parent.height - self.height) / 2;
+            text: "New playlist…";
+            clicked => { new-playlist.show(); }
+        }
+        // Every artist's music.
+        if Library.artist-options: IconButton {
+            y: (parent.height - self.height) / 2;
+            icon: Icons.play;
+            size: 34px;
+            label: "Play all artists";
+            tooltip: "Play";
+            clicked => { Library.play-all(); }
+        }
+        if Library.artist-options: IconButton {
+            y: (parent.height - self.height) / 2;
+            icon: Icons.shuffle;
+            stroked: true;
+            size: 34px;
+            label: "Shuffle all artists";
+            tooltip: "Shuffle";
+            clicked => { Library.shuffle-all(); }
+        }
+        if Library.artist-options: IconButton {
+            y: (parent.height - self.height) / 2;
+            icon: Icons.plus;
+            stroked: true;
+            size: 34px;
+            label: "Add all artists to Up Next";
+            tooltip: "Add to Up Next";
+            clicked => { Library.enqueue-all(); }
+        }
+        Rectangle {
+            width: options-label.preferred-width;
+            border-radius: 6px;
+            background: options-touch.has-hover ? Theme.hover : transparent;
+            accessible-role: button;
+            accessible-label: "Sort and view";
+            accessible-action-default => { root.show-options(-1px, -1px); }
+
+            options-label := HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                spacing: 8px;
+
+                Text {
+                    text: Library.playlists-options
+                        ? (Library.playlists-sort == "name" ? "Alphabetical" : "Recently added")
+                        : Library.artist-options
+                        ? (Library.artist-sort == "most-played" ? "Most played"
+                            : Library.artist-sort == "recently-added" ? "Recently added"
+                            : "Name")
+                        : Library.albums-options
+                        ? (Library.albums-sort == "played" ? "Recently played"
+                            : Library.albums-sort == "name" ? "Alphabetical"
+                            : Library.albums-sort == "artist" ? "Artist"
+                            : "Recently added")
+                        : (Library.album-sort == "name" ? "Name" : "Release date");
+                    // A whole number of pixels, so the icon after it falls on a pixel.
+                    width: ceil(self.preferred-width / 1px) * 1px;
+                    font-size: 14px;
+                    color: Theme.text-secondary;
+                    vertical-alignment: center;
+                }
+                Icon {
+                    width: 16px;
+                    height: 16px;
+                    y: (parent.height - self.height) / 2;
+                    data: Library.albums-options || Library.playlists-options || (Library.artist-options ? Library.artist-view : Library.album-view) == "list" ? Icons.list : Icons.grid;
+                    color: Theme.text-secondary;
+                }
+            }
+            options-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.show-options(-1px, -1px); }
+            }
+        }
+    }
+
+    new-playlist := PopupWindow {
+        x: root.width - self.width - 20px;
+        y: root.options-height;
+        width: 300px;
+        close-policy: close-on-click-outside;
+
+        PlaylistNameForm {
+            title: "New playlist";
+            action: "Create";
+            submit(name) => { Playlists.create(name); }
+            saved => {
+                new-playlist.close();
+                root.show-view("playlist");
+            }
+            cancelled => { new-playlist.close(); }
+        }
+    }
+
+    options-menu := PopupWindow {
+        x: root.options-right - self.width;
+        // Within the panel, near its end.
+        y: min(root.options-bottom, root.height - self.height - 8px);
+        width: 220px;
+
+        MenuSurface {
+            VerticalLayout {
+                padding: 6px;
+
+                MenuHeading { text: "Sort by"; }
+                if Library.playlists-options: VerticalLayout {
+                    for choice in [
+                        { name: "added", text: "Recently added" },
+                        { name: "name", text: "Alphabetical" },
+                    ]: MenuRow {
+                        text: choice.text;
+                        checked: Library.playlists-sort == choice.name;
+                        activated => { Library.set-playlists-sort(choice.name); }
+                    }
+                }
+                if Library.albums-options: VerticalLayout {
+                    for choice in [
+                        { name: "added", text: "Recently added" },
+                        { name: "played", text: "Recently played" },
+                        { name: "name", text: "Alphabetical" },
+                        { name: "artist", text: "Artist" },
+                    ]: MenuRow {
+                        text: choice.text;
+                        checked: Library.albums-sort == choice.name;
+                        activated => { Library.set-albums-sort(choice.name); }
+                    }
+                }
+                if !Library.artist-options && !Library.albums-options && !Library.playlists-options: MenuRow {
+                    text: "Release date";
+                    checked: Library.album-sort == "release-date";
+                    activated => { Library.set-album-sort("release-date"); }
+                }
+                if !Library.artist-options && !Library.albums-options && !Library.playlists-options: MenuRow {
+                    text: "Name";
+                    checked: Library.album-sort == "name";
+                    activated => { Library.set-album-sort("name"); }
+                }
+                if Library.artist-options: MenuRow {
+                    text: "Name";
+                    checked: Library.artist-sort == "name";
+                    activated => { Library.set-artist-sort("name"); }
+                }
+                if Library.artist-options: MenuRow {
+                    text: "Most played";
+                    checked: Library.artist-sort == "most-played";
+                    activated => { Library.set-artist-sort("most-played"); }
+                }
+                if Library.artist-options: MenuRow {
+                    text: "Recently added";
+                    checked: Library.artist-sort == "recently-added";
+                    activated => { Library.set-artist-sort("recently-added"); }
+                }
+                if !Library.albums-options && !Library.playlists-options: MenuDivider { }
+                if !Library.albums-options && !Library.playlists-options: MenuHeading { text: "View as"; }
+                if !Library.albums-options && !Library.playlists-options: MenuRow {
+                    text: "List";
+                    checked: (Library.artist-options ? Library.artist-view : Library.album-view) == "list";
+                    activated => {
+                        if (Library.artist-options) {
+                            Library.set-artist-view("list");
+                        } else {
+                            Library.set-album-view("list");
+                        }
+                    }
+                }
+                if !Library.albums-options && !Library.playlists-options: MenuRow {
+                    text: "Grid";
+                    checked: (Library.artist-options ? Library.artist-view : Library.album-view) == "grid";
+                    activated => {
+                        if (Library.artist-options) {
+                            Library.set-artist-view("grid");
+                        } else {
+                            Library.set-album-view("grid");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // All of what Last.fm says of the artist, over the library, closed with Close or Esc.
+    // An artist's picture whole, large over the dimmed library; any click closes it.
+    /// Whether the large picture is the album's cover, rather than the artist's picture.
+    property <bool> picture-of-album;
+    property <image> picture-large: root.picture-of-album ? Library.album-page.picture-full : Library.artist-page.picture-full;
+
+    picture-popup := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+
+        Rectangle {
+            background: #000000b3;
+
+            Image {
+                property <float> aspect: root.picture-large.width / max(1, root.picture-large.height);
+
+                // As large as the library allows, up to the picture's own size.
+                width: min(parent.width - 96px, (parent.height - 96px) * self.aspect, root.picture-large.width * 1px);
+                height: self.width / self.aspect;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                source: root.picture-large;
+                image-rendering: smooth;
+                accessible-role: image;
+                accessible-label: root.picture-of-album ? Library.album-page.title : Library.artist-page.name;
+            }
+        }
+    }
+
+    bio-popup := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: close-on-click-outside;
+
+        Rectangle {
+            background: #00000059;
+
+            MenuSurface {
+                width: min(640px, parent.width - 48px);
+                height: min(560px, parent.height - 48px);
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+
+                VerticalLayout {
+                    padding: 20px;
+                    spacing: 12px;
+
+                    Text {
+                        text: Library.artist-page.name;
+                        font-size: 20px;
+                        font-weight: 700;
+                        color: Theme.text;
+                    }
+                    ScrollView {
+                        vertical-stretch: 1;
+
+                        VerticalLayout {
+                            Text {
+                                text: Library.artist-page.biography;
+                                font-size: 15px;
+                                color: Theme.text;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        Text {
+                            horizontal-stretch: 1;
+                            text: Library.artist-page.own-biography ? ""
+                                : Library.artist-page.biography-from == "Wikipedia" ? "From Wikipedia, the free encyclopedia (CC BY-SA)"
+                                : "From Last.fm, by its listeners (CC BY-SA)";
+                            font-size: 13px;
+                            color: Theme.text-secondary;
+                            vertical-alignment: center;
+                        }
+                        TextButton {
+                            text: "Close";
+                            clicked => { bio-popup.close(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    row-menu := PopupWindow {
+        // To the left of where it was opened when there is no room to the right; as large as
+        // its menu and the playlists beside it, so the pointer reaches them.
+        x: root.menu-left ? root.menu-x - library-menu-body.width : root.menu-x;
+        y: min(root.menu-y, root.height - library-menu-body.height - 8px);
+        width: library-menu-body.width;
+        height: library-menu-body.height;
+        // Open while the playlists beside it are pointed at; each item closes it.
+        close-policy: close-on-click-outside;
+
+        library-menu-body := RowMenuBody {
+            playlists-left: root.menu-left;
+            play => { Library.play(root.menu-row); }
+            enqueue => { Library.enqueue(root.menu-row); }
+            add-to(i) => { Playlists.add-library-row(i, root.menu-row); }
+            done => { row-menu.close(); }
+
+            // An artist is changed on their page, which opens first.
+            if root.menu-row >= 0 && root.menu-row < Library.rows.length && Library.rows[root.menu-row].kind == "artist": MenuDivider { }
+            if root.menu-row >= 0 && root.menu-row < Library.rows.length && Library.rows[root.menu-row].kind == "artist": MenuRow {
+                text: "Edit artist…";
+                activated => {
+                    row-menu.close();
+                    root.activate(root.menu-row);
+                    root.edit-artist("general");
+                }
+            }
+            if root.menu-row >= 0 && root.menu-row < Library.rows.length && Library.rows[root.menu-row].kind == "album": MenuDivider { }
+            if root.menu-row >= 0 && root.menu-row < Library.rows.length && Library.rows[root.menu-row].kind == "album": MenuRow {
+                text: Library.rows[root.menu-row].favorite ? "Remove from Favorites" : "Add to Favorites";
+                activated => {
+                    Library.toggle-favorite(root.menu-row);
+                    row-menu.close();
+                }
+            }
+            if root.menu-row >= 0 && root.menu-row < Library.rows.length && (Library.rows[root.menu-row].kind == "artist" || Library.rows[root.menu-row].kind == "playlist"): MenuRow {
+                text: Library.rows[root.menu-row].favorite ? "Remove from Favorites" : "Add to Favorites";
+                activated => {
+                    Library.toggle-favorite(root.menu-row);
+                    row-menu.close();
+                }
+            }
+            if root.menu-row >= 0 && root.menu-row < Library.rows.length && Library.rows[root.menu-row].kind == "album": MenuRow {
+                text: "Fix match…";
+                activated => {
+                    row-menu.close();
+                    root.activate(root.menu-row);
+                    root.match-album();
+                }
+            }
+            if root.menu-row >= 0 && root.menu-row < Library.rows.length && Library.rows[root.menu-row].kind == "artist": MenuRow {
+                text: "Fix match…";
+                activated => {
+                    row-menu.close();
+                    root.activate(root.menu-row);
+                    root.match-artist();
+                }
+            }
+        }
+    }
+
+    property <bool> server-lost: Server.chosen && (Server.state == "unreachable" || Server.state == "log-in" || Server.state == "version");
+    /// What the library's server is called here: its name, or this computer's.
+    property <string> server-called: Server.name;
+
+    if Library.rows.length == 0 && !root.artist-page-empty: VerticalLayout {
+        alignment: center;
+        padding-left: 32px;
+        padding-right: 32px;
+        spacing: 6px;
+
+        Text {
+            text: root.server-lost && Server.state == "log-in" ? "Log in to " + Server.name
+                : root.server-lost && Server.state == "version" ? "Freya and its server differ"
+                : root.server-lost ? "Freya cannot reach " + root.server-called
+                : Library.folders.length == 0 ? "Build your music library"
+                : Library.scanning ? "Reading your music…"
+                : Library.query != "" ? "No matches"
+                : root.history-shown ? "Nothing played yet"
+                : Library.section == "genres" ? "No genres"
+                : "No music found";
+            font-size: 16px;
+            font-weight: 600;
+            color: Theme.text;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: root.server-lost && Server.state == "log-in" ? "The library is on " + Server.name + ", which wants you to log in again."
+                : root.server-lost && Server.state == "version" ? Server.error
+                : root.server-lost && Server.state == "unreachable" ? "The library is on " + Server.name + ". Freya tries again by itself, and shows the music once it is back."
+                : root.server-lost ? Server.error + " Freya tries again by itself, and shows the music once it answers."
+                : Library.folders.length == 0 ? "Choose the folder your music is in. Freya lists it by artist and album, and checks it for changes each time it starts."
+                : Library.scanning ? Library.status
+                : Library.query != "" ? "Nothing in the library matches “" + Library.query + "”."
+                : root.history-shown ? "Tracks you listen to show up here. A track counts once you have heard half of it, or four minutes."
+                : Library.section == "genres" ? (Library.album-kinds-online
+                    ? "None of your music's tags give a genre, and MusicBrainz gave none of its albums one yet: it is asked at the next scan."
+                    : "None of your music's tags give a genre. MusicBrainz can give its albums' genres: see Settings, on the Library tab.")
+                : "There are no music files in your music folders.";
+            font-size: 15px;
+            color: Theme.text-secondary;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        if root.server-lost: HorizontalLayout {
+            alignment: center;
+            padding-top: 8px;
+
+            TextButton {
+                text: "Server settings…";
+                clicked => { root.show-server(); }
+            }
+        }
+        if !root.server-lost && Library.folders.length == 0: HorizontalLayout {
+            alignment: center;
+            padding-top: 8px;
+
+            TextButton {
+                text: "Add music folder…";
+                clicked => { root.manage-folders(); }
+            }
+        }
+    }
+}

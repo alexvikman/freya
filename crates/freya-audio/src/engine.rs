@@ -60,8 +60,14 @@ fn guarded<T>(decode: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
         .unwrap_or_else(|_| Err(Error::Decode("the decoder gave up on the file".into())))
 }
 
+/// How many times a dropped live radio stream is reconnected before giving up.
+const RADIO_RECONNECT_ATTEMPTS: usize = 4;
+/// Initial wait before reconnecting a dropped live radio stream; doubles each attempt.
+const RADIO_RECONNECT_BASE: Duration = Duration::from_millis(500);
+
 struct Current {
     source: Source,
+    media: Media,
     serial: u64,
     info: Arc<TrackInfo>,
 }
@@ -503,6 +509,7 @@ impl Engine {
         Ok(Current {
             info: Arc::new(source.info().clone()),
             source,
+            media: media.clone(),
             serial,
         })
     }
@@ -579,11 +586,69 @@ impl Engine {
             // A command is waiting; the main loop takes it next.
             Err(Error::Interrupted) => {}
             Err(e) => {
+                if self.reconnect_radio(&e) {
+                    return;
+                }
                 self.emit(Event::Error(e.to_string()));
                 self.end_of_track();
             }
         }
         self.follow_info_change();
+    }
+
+    /// Reconnects a dropped live radio stream with exponential backoff while showing
+    /// "Buffering…", aborting immediately if a command interrupts playback.
+    fn reconnect_radio(&mut self, error: &Error) -> bool {
+        let Some(media) = self
+            .current
+            .as_ref()
+            .filter(|cur| {
+                cur.media.remote.is_none()
+                    && crate::stream::is_url(&cur.media.path.to_string_lossy())
+            })
+            .map(|cur| cur.media.clone())
+        else {
+            return false;
+        };
+        log::info!("radio stream interrupted ({error}); reconnecting");
+        self.hold(true);
+        let mut delay = RADIO_RECONNECT_BASE;
+        for attempt in 1..=RADIO_RECONNECT_ATTEMPTS {
+            let wait_until = Instant::now() + delay;
+            while Instant::now() < wait_until {
+                if self.interrupt.is_raised() {
+                    self.hold(false);
+                    return true;
+                }
+                std::thread::sleep(
+                    HOLD_POLL.min(wait_until.saturating_duration_since(Instant::now())),
+                );
+            }
+            if self.interrupt.is_raised() {
+                self.hold(false);
+                return true;
+            }
+            match guarded(|| Source::open(&media, &self.interrupt)) {
+                Ok(source) => {
+                    log::info!("radio stream reconnected on attempt {attempt}");
+                    if let Some(cur) = self.current.as_mut() {
+                        cur.source = source;
+                    }
+                    self.hold(false);
+                    return true;
+                }
+                Err(Error::Interrupted) => {
+                    self.hold(false);
+                    return true;
+                }
+                Err(e) => {
+                    log::debug!("radio reconnect attempt {attempt} failed: {e}");
+                    delay *= 2;
+                }
+            }
+        }
+        self.hold(false);
+        false
     }
 
     /// Makes a new song on the radio show from where it is heard.

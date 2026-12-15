@@ -112,6 +112,32 @@ pub(super) fn bind(b: &Binder) {
     );
     b.bind(
         "App",
+        "set-audio-device",
+        Box::new(|app, args| {
+            if let Some(Value::String(device)) = args.first() {
+                let wanted = (!device.is_empty()).then(|| device.to_string());
+                match app.player.set_output_device(wanted.as_deref()) {
+                    Ok(()) => {
+                        app.settings.audio_device = wanted;
+                        app.error.clear();
+                    }
+                    Err(e) => {
+                        log::warn!("could not switch audio output device: {e}");
+                        app.error = format!("Audio output: {e}");
+                    }
+                }
+            }
+        }),
+    );
+    b.bind(
+        "App",
+        "refresh-audio-devices",
+        Box::new(|app, _| {
+            app.audio_devices = freya_audio::output_devices();
+        }),
+    );
+    b.bind(
+        "App",
         "clear-stream-cache",
         Box::new(|app, _| {
             crate::stream_cache::clear();

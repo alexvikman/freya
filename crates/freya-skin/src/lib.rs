@@ -27,8 +27,64 @@ pub const API_VERSION: u32 = 1;
 
 const API_FILES: [(&str, &str); 1] = [("v1.slint", include_str!("../api/v1.slint"))];
 
-/// The built-in skin.
+/// The built-in skin entry point and its imported modules, embedded in the binary so
+/// `SkinSource::Builtin` compiles from memory even without the source tree on disk.
 const BUILTIN_SKIN: &str = include_str!("../../../skins/freya/skin.slint");
+const BUILTIN_FILES: [(&str, &str); 14] = [
+    ("skin.slint", BUILTIN_SKIN),
+    (
+        "theme.slint",
+        include_str!("../../../skins/freya/theme.slint"),
+    ),
+    (
+        "controls.slint",
+        include_str!("../../../skins/freya/controls.slint"),
+    ),
+    (
+        "player.slint",
+        include_str!("../../../skins/freya/player.slint"),
+    ),
+    (
+        "queue.slint",
+        include_str!("../../../skins/freya/queue.slint"),
+    ),
+    (
+        "equalizer.slint",
+        include_str!("../../../skins/freya/equalizer.slint"),
+    ),
+    (
+        "visualizer.slint",
+        include_str!("../../../skins/freya/visualizer.slint"),
+    ),
+    (
+        "playlist.slint",
+        include_str!("../../../skins/freya/playlist.slint"),
+    ),
+    (
+        "library.slint",
+        include_str!("../../../skins/freya/library.slint"),
+    ),
+    (
+        "radio.slint",
+        include_str!("../../../skins/freya/radio.slint"),
+    ),
+    (
+        "dialogs.slint",
+        include_str!("../../../skins/freya/dialogs.slint"),
+    ),
+    (
+        "settings.slint",
+        include_str!("../../../skins/freya/settings.slint"),
+    ),
+    (
+        "chrome.slint",
+        include_str!("../../../skins/freya/chrome.slint"),
+    ),
+    (
+        "views.slint",
+        include_str!("../../../skins/freya/views.slint"),
+    ),
+];
 /// Where the built-in skin is in the source tree. It is compiled as if read from there, so its
 /// images next to it are found where the tree is at hand, as in tests and `freya skin check`;
 /// Freya itself runs the skin compiled with its images (see freya/build.rs).
@@ -89,13 +145,31 @@ pub enum Error {
 }
 
 fn compiler() -> Compiler {
+    compiler_with_builtin(false)
+}
+
+fn builtin_compiler() -> Compiler {
+    compiler_with_builtin(true)
+}
+
+fn compiler_with_builtin(embed_builtin: bool) -> Compiler {
     let mut compiler = Compiler::default();
     compiler.set_library_paths(HashMap::from([("freya".to_owned(), api_root())]));
-    compiler.set_file_loader(|path: &Path| {
-        let served = serve_api_file(path);
+    compiler.set_file_loader(move |path: &Path| {
+        let served = serve_api_file(path)
+            .or_else(|| embed_builtin.then(|| serve_builtin_file(path)).flatten());
         Box::pin(async move { served })
     });
     compiler
+}
+
+/// Serves embedded built-in skin modules from the binary when compiling `SkinSource::Builtin`.
+fn serve_builtin_file(path: &Path) -> Option<std::io::Result<String>> {
+    let name = path.file_name()?.to_str()?;
+    BUILTIN_FILES
+        .iter()
+        .find(|(file, _)| *file == name)
+        .map(|(_, source)| Ok((*source).to_owned()))
 }
 
 /// Where `@freya` seems to live. Nothing is there: its files are served from memory. But Slint
@@ -162,12 +236,12 @@ pub fn check(source: &SkinSource) -> Result<Vec<String>, Error> {
 fn compile_with_warnings(source: &SkinSource) -> Result<(ComponentDefinition, Vec<String>), Error> {
     // Reading the manifest checks its syntax and API version before compiling.
     SkinInfo::read(source)?;
-    let compiler = compiler();
     let result = match source.main_file()? {
         None => block_on(
-            compiler.build_from_source(BUILTIN_SKIN.to_owned(), PathBuf::from(BUILTIN_PATH)),
+            builtin_compiler()
+                .build_from_source(BUILTIN_SKIN.to_owned(), PathBuf::from(BUILTIN_PATH)),
         ),
-        Some(path) => block_on(compiler.build_from_path(path)),
+        Some(path) => block_on(compiler().build_from_path(path)),
     };
     let warnings = diagnostics(&result)?;
     // Which of several would be the window is down to a hash map's order.
@@ -448,7 +522,7 @@ mod tests {
 
     #[test]
     fn builtin_skin_compiles_cleanly() {
-        let compiler = compiler();
+        let compiler = builtin_compiler();
         let result = block_on(
             compiler.build_from_source(BUILTIN_SKIN.to_owned(), PathBuf::from(BUILTIN_PATH)),
         );
@@ -462,6 +536,27 @@ mod tests {
                 "{global} not in {globals:?}"
             );
         }
+    }
+
+    #[test]
+    fn builtin_files_embed_every_slint_module_in_skins_freya() {
+        let mut on_disk: Vec<String> = std::fs::read_dir(repo_skins().join("freya"))
+            .unwrap()
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                (path.extension().and_then(|e| e.to_str()) == Some("slint"))
+                    .then(|| path.file_name()?.to_str().map(str::to_owned))
+                    .flatten()
+            })
+            .collect();
+        on_disk.sort();
+        let mut embedded: Vec<String> = BUILTIN_FILES
+            .iter()
+            .map(|(name, _)| (*name).to_owned())
+            .collect();
+        embedded.sort();
+        assert_eq!(on_disk, embedded);
     }
 
     fn write_skin(name: &str, source: &str) -> PathBuf {

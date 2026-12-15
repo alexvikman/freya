@@ -7,6 +7,8 @@ impl App {
         let Some(entry) = self.playlist.get(index) else {
             return;
         };
+        self.error.clear();
+        self.pending_station = None;
         let media = media(entry, &self.library);
         self.requested = Some(media.id);
         self.skip_after = None;
@@ -21,6 +23,7 @@ impl App {
     /// Stops, and with it whatever was to follow: an entry queued next that cannot be opened
     /// does not move playback on after Stop.
     pub fn stop(&mut self) {
+        self.pending_station = None;
         self.requested = None;
         self.skip_after = None;
         self.armed = None;
@@ -67,6 +70,11 @@ impl App {
     pub fn toggle_pause(&mut self) {
         match self.player.status().state {
             PlaybackState::Playing => self.player.set_paused(true),
+            PlaybackState::Stopped
+                if self.requested.is_some() || self.pending_station.is_some() =>
+            {
+                self.stop();
+            }
             _ => self.play(),
         }
     }

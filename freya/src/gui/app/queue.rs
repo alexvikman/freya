@@ -120,9 +120,16 @@ impl App {
     /// Adds an internet radio stream and plays it. A station playlist from a radio directory
     /// is downloaded first, in the background.
     pub fn add_url(&mut self, text: &str) {
+        self.add_station_url(text, None);
+    }
+
+    /// Like [`Self::add_url`], carrying the station's display name so the player bar shows it
+    /// immediately while connecting.
+    fn add_station_url(&mut self, text: &str, name: Option<String>) {
         if text.trim().is_empty() {
             return;
         }
+        self.error.clear();
         let url = match radio::stream_url(text) {
             Ok(url) => url,
             Err(e) => {
@@ -131,6 +138,10 @@ impl App {
             }
         };
         if playlist_file::is_playlist_url(&url) {
+            self.pending_station = Some(PendingStation {
+                name: name.unwrap_or_else(|| url.clone()),
+                url: url.clone(),
+            });
             let results = self.station_lists.0.clone();
             // Asked as a stream is: one a server elsewhere names, only from far away.
             let agent = freya_audio::web_agent(
@@ -143,7 +154,11 @@ impl App {
             });
             return;
         }
-        self.add_and_play(vec![Entry::new(url)]);
+        let mut entry = Entry::new(url);
+        if let Some(name) = name.filter(|n| !n.is_empty()) {
+            entry.title = Some(name);
+        }
+        self.add_and_play(vec![entry]);
     }
 
     /// Plays a saved station: its entry in the playlist when it is there, else added.
@@ -151,13 +166,13 @@ impl App {
         let Some(station) = self.stations.get(index) else {
             return;
         };
-        let url = station.url.clone();
-        self.library.record_station(&station.name.clone(), &url);
+        let (name, url) = (station.name.clone(), station.url.clone());
+        self.library.record_station(&name, &url);
         self.recents.changed();
         let stream = self.station_streams.get(&url).unwrap_or(&url).clone();
         match self.entry_for(&stream) {
             Some(index) => self.play_index(index),
-            None => self.add_url(&url),
+            None => self.add_station_url(&url, Some(name)),
         }
     }
 
@@ -175,13 +190,17 @@ impl App {
         let Some(station) = self.radio.get(index) else {
             return;
         };
-        let (url, id) = (station.url.clone(), station.id.clone());
-        self.library.record_station(&station.name.clone(), &url);
+        let (name, url, id) = (
+            station.name.clone(),
+            station.url.clone(),
+            station.id.clone(),
+        );
+        self.library.record_station(&name, &url);
         self.recents.changed();
         let stream = self.station_streams.get(&url).unwrap_or(&url).clone();
         match self.entry_for(&stream) {
             Some(index) => self.play_index(index),
-            None => self.add_url(&url),
+            None => self.add_station_url(&url, Some(name)),
         }
         self.radio.played(&id);
     }
@@ -195,11 +214,11 @@ impl App {
                 self.show_view("library");
             }
             Some(recents::Target::Playlist(name)) => self.show_playlist_named(&name),
-            Some(recents::Target::Station { url, .. }) => {
+            Some(recents::Target::Station { name, url }) => {
                 let saved = self.stations.iter().position(|s| s.url == url);
                 match saved {
                     Some(index) => self.play_station(index),
-                    None => self.add_url(&url),
+                    None => self.add_station_url(&url, Some(name)),
                 }
             }
             None => {}
@@ -220,29 +239,29 @@ impl App {
         }
     }
 
-    /// The address of the stream playing, if one plays.
+    /// The address of the stream playing or connecting, if one is active.
     pub fn playing_stream(&self) -> Option<String> {
-        if self.player.status().state == PlaybackState::Stopped {
+        if let Some(pending) = &self.pending_station {
+            return Some(pending.url.clone());
+        }
+        if self.player.status().state == PlaybackState::Stopped && self.requested.is_none() {
             return None;
         }
         let playing = self.playlist.current_entry()?.path.to_string_lossy();
         freya_audio::is_url(&playing).then(|| playing.into_owned())
     }
 
-    /// The address of the saved station playing, if a stream of one plays.
+    /// The address of the saved station playing or connecting, if a stream of one is active.
     pub fn playing_station(&self) -> Option<String> {
-        if self.player.status().state == PlaybackState::Stopped {
-            return None;
-        }
-        let playing = self.playlist.current_entry()?.path.to_string_lossy();
+        let active = self.playing_stream()?;
         self.stations
             .iter()
             .find(|station| {
-                station.url == playing
+                station.url == active
                     || self
                         .station_streams
                         .get(&station.url)
-                        .is_some_and(|stream| *stream == playing)
+                        .is_some_and(|stream| *stream == active)
             })
             .map(|station| station.url.clone())
     }
@@ -311,8 +330,18 @@ impl App {
         self.queue_next();
     }
 
-    /// Reads the cover of what `media` plays, from where it is played.
+    /// Reads the cover of what `media` plays, from where it is played. Radio station logos
+    /// are handled by `sync_radio_cover` instead of the file cover reader.
     pub(super) fn request_cover(&mut self, media: &Media) {
+        if freya_audio::is_url(&media.path.to_string_lossy()) {
+            self.covers.wanted = None;
+            if self.radio_cover_url.is_none() && self.cover.is_some() {
+                self.cover = None;
+                self.cover_file = None;
+                show_cover(&self.view.ui, None);
+            }
+            return;
+        }
         let remote = media.remote.as_ref().and(self.library.api());
         self.covers.request(&media.path, remote);
     }

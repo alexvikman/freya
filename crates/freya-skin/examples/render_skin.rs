@@ -67,6 +67,17 @@ fn main() {
             }
             match panel.as_str() {
                 "radio" => freya_skin::sample::fill_radio(ui),
+                "stations" => {
+                    let _ = ui.set_global_property(
+                        "Server",
+                        "admin",
+                        slint_interpreter::Value::Bool(true),
+                    );
+                    let _ = ui.set_property(
+                        "radio-tab",
+                        slint_interpreter::Value::String("saved".into()),
+                    );
+                }
                 "directory" => freya_skin::sample::fill_directory(ui),
                 "directory-search" => freya_skin::sample::fill_directory_search(ui),
                 "error" => freya_skin::sample::fill_error(ui),

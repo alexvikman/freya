@@ -1,0 +1,575 @@
+// Top-level views: Welcome, Recents, Activity, and About.
+
+import { Library, Recents, RecentRow, App, Updates, Server } from "@freya/v1.slint";
+import { AboutSlint, ListView, ScrollView } from "std-widgets.slint";
+import { Page, Theme, Icons } from "theme.slint";
+import { Icon, IconButton, TextButton, ActivityRow, Toggle, MenuSurface, FilterChip, ChoiceButton, TitleBarArea } from "controls.slint";
+import { ServerForm } from "dialogs.slint";
+import { SettingsSection, SettingsRow, LinkRow, SettingsPage } from "settings.slint";
+import { WindowControls } from "chrome.slint";
+
+/// What Freya shows until a server is chosen. Freya plays the library of a Freya Server, on
+/// this computer or another, so connecting to one comes first.
+export component WelcomeView inherits Rectangle {
+    background: Theme.background;
+
+    // What is under it takes no clicks meanwhile.
+    TouchArea { }
+
+    VerticalLayout {
+        // The top bar, when the skin draws into the title bar: it moves the window, with the
+        // window buttons.
+        Rectangle {
+            height: App.window-buttons-width > 0 || App.window-controls ? App.title-bar-height : 0px;
+
+            TitleBarArea { }
+            if App.window-controls: HorizontalLayout {
+                alignment: end;
+
+                WindowControls { }
+            }
+        }
+        ScrollView {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                alignment: center;
+                padding-top: 48px;
+                padding-bottom: 48px;
+                padding-left: max(24px, (root.width - 520px) / 2);
+                padding-right: max(24px, (root.width - 520px) / 2);
+                spacing: 24px;
+
+                VerticalLayout {
+                    spacing: 8px;
+
+                    if Server.logging-in: Text {
+                        text: "STEP 2 OF 2";
+                        font-size: 12px;
+                        font-weight: 700;
+                        letter-spacing: 0.8px;
+                        color: Theme.accent-text;
+                    }
+                    Text {
+                        text: "Welcome to Freya";
+                        font-size: 32px;
+                        font-weight: 800;
+                        color: Theme.text;
+                    }
+                    Text {
+                        text: Server.logging-in
+                            ? "Finish connecting to " + Server.login-name + "."
+                            : "Connect to a Freya Server to access your music library and radio stations.";
+                        font-size: 16px;
+                        color: Theme.text-secondary;
+                        wrap: word-wrap;
+                    }
+                }
+                if !Server.logging-in: MenuSurface {
+                    HorizontalLayout {
+                        padding: 24px;
+                        spacing: 16px;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 6px;
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+
+                                if Server.here: VerticalLayout {
+                                    alignment: center;
+
+                                    Rectangle {
+                                        width: 8px;
+                                        height: 8px;
+                                        border-radius: 4px;
+                                        background: #2ea043;
+                                    }
+                                }
+                                Text {
+                                    text: Server.here ? "This computer" : "Run Freya Server on this computer";
+                                    font-size: 17px;
+                                    font-weight: 600;
+                                    color: Theme.text;
+                                }
+                            }
+                            Text {
+                                text: Server.here
+                                    ? "Freya Server is running here. Connect to use your local library — you'll sign in or set up your account in the next step."
+                                    : "No local server detected. Start Freya Server here to host your own library, or connect to one on your network below.";
+                                font-size: 14px;
+                                color: Theme.text-secondary;
+                                wrap: word-wrap;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+
+                            if Server.here: TextButton {
+                                text: Server.login-busy ? "Connecting…" : "Use this computer";
+                                primary: true;
+                                clicked => { Server.use-this-computer(); }
+                            }
+                            if !Server.here: TextButton {
+                                text: "Get Freya Server…";
+                                clicked => { App.open-link("server"); }
+                            }
+                        }
+                    }
+                }
+                ServerForm {
+                    cancellable: false;
+                }
+            }
+        }
+    }
+}
+
+/// One row of Recents: a day's heading, an album or playlist played or added with its cover,
+/// a station, or a song played under them unfolded.
+component RecentRowView inherits Rectangle {
+    in property <RecentRow> entry;
+    callback opened();
+    callback toggled();
+
+    property <bool> heading: entry.kind == "day";
+    property <bool> song: entry.kind == "song";
+    property <image> cover: entry.cover == "" ? @image-url("") : Library.cover(entry.cover, Library.covers-ready);
+
+    height: heading ? 56px : song ? 40px : 72px;
+    border-radius: 6px;
+    background: !heading && touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: entry.detail == "" ? entry.title : entry.title + ", " + entry.detail;
+    accessible-action-default => { root.opened(); }
+
+    if root.heading: Text {
+        x: 8px;
+        y: parent.height - self.height - 8px;
+        text: entry.title;
+        font-size: 22px;
+        font-weight: 800;
+        color: Theme.text;
+    }
+    touch := TouchArea {
+        enabled: !root.heading;
+        mouse-cursor: pointer;
+        clicked => { root.opened(); }
+    }
+    if !root.heading: HorizontalLayout {
+        padding-left: root.song ? 80px : 8px;
+        padding-right: 8px;
+        spacing: 14px;
+
+        if !root.song: Rectangle {
+            width: 56px;
+            height: 56px;
+            y: (parent.height - self.height) / 2;
+            border-radius: entry.kind == "radio" ? 28px : 4px;
+            background: Theme.hover;
+            clip: true;
+
+            if root.cover.width == 0: Icon {
+                width: 24px;
+                height: 24px;
+                data: entry.kind == "playlist" ? Icons.playlist : entry.kind == "radio" ? Icons.radio : Icons.album;
+                stroked: true;
+                color: Theme.text-secondary;
+            }
+            Image {
+                width: 100%;
+                height: 100%;
+                source: root.cover;
+                image-fit: ImageFit.cover;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0;
+            alignment: center;
+            spacing: 3px;
+
+            Text {
+                text: entry.title;
+                font-size: root.song ? 14px : 15px;
+                font-weight: 600;
+                color: Theme.text;
+                overflow: elide;
+            }
+            if entry.detail != "": Text {
+                text: entry.detail;
+                font-size: 14px;
+                color: Theme.text-secondary;
+                overflow: elide;
+            }
+        }
+        if entry.foldable: IconButton {
+            y: (parent.height - self.height) / 2;
+            icon: entry.unfolded ? Icons.chevron-down : Icons.chevron;
+            stroked: true;
+            size: 32px;
+            label: entry.unfolded ? "Hide the songs played" : "Show the songs played";
+            clicked => { root.toggled(); }
+        }
+    }
+}
+
+/// Recents: what was played and added lately, by day, or what was played most.
+export component RecentsView inherits Rectangle {
+    VerticalLayout {
+        padding-top: 28px;
+        padding-left: 40px + Page.beside(root.width - 80px, Page.widest);
+        padding-right: 40px + Page.beside(root.width - 80px, Page.widest);
+        spacing: 16px;
+
+        Text {
+            text: "Recents";
+            font-size: 32px;
+            font-weight: 800;
+            color: Theme.text;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+
+            for chip in [
+                { name: "all", text: "All" },
+                { name: "played", text: "Played" },
+                { name: "added", text: "Added" },
+                { name: "radio", text: "Radio" },
+                { name: "most-played", text: "Most Played" },
+            ]: FilterChip {
+                text: chip.text;
+                selected: Recents.filter == chip.name;
+                clicked => { Recents.set-filter(chip.name); }
+            }
+        }
+        if Recents.error != "": Text {
+            text: Recents.error;
+            font-size: 14px;
+            color: Theme.danger;
+            wrap: word-wrap;
+        }
+        if Recents.rows.length == 0 && Recents.error == "" && !Recents.loading: Text {
+            text: Recents.filter == "most-played" ? "Nothing has been played yet."
+                : Recents.filter == "radio" ? "No radio was listened to in the last 30 days."
+                : Recents.filter == "added" ? "Nothing was added in the last 30 days."
+                : "Nothing was played or added in the last 30 days.";
+            font-size: 15px;
+            color: Theme.text-secondary;
+        }
+        ListView {
+            vertical-stretch: 1;
+
+            for entry[i] in Recents.rows: RecentRowView {
+                entry: entry;
+                // A song opens the album or playlist it was played from.
+                opened => { Recents.open(i); }
+                toggled => { Recents.toggle(i); }
+            }
+        }
+    }
+}
+
+/// About Freya: its icon and version, updates, links to its pages, and the credits.
+/// What Freya does in the background, and what it logged: in this run and earlier ones.
+export component ActivityView inherits Rectangle {
+    VerticalLayout {
+        padding-top: 28px;
+        padding-bottom: 24px;
+        padding-left: 40px + Page.beside(root.width - 80px, Page.narrow);
+        padding-right: 40px + Page.beside(root.width - 80px, Page.narrow);
+        spacing: 16px;
+
+        Text {
+            text: "Activity";
+            font-size: 32px;
+            font-weight: 800;
+            color: Theme.text;
+        }
+        HorizontalLayout {
+            spacing: 12px;
+
+            Text {
+                text: "Running now";
+                font-size: 17px;
+                font-weight: 700;
+                color: Theme.text;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+        }
+        Rectangle {
+            background: Theme.surface;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Theme.divider;
+
+            VerticalLayout {
+                padding-top: 8px;
+                padding-bottom: 4px;
+
+                for doing in App.activities: ActivityRow {
+                    text: doing.title;
+                    detail: doing.detail;
+                    busy: true;
+                    cancel: doing.cancel;
+                }
+                if App.activities.length == 0: ActivityRow {
+                    text: "Nothing is running in the background";
+                }
+            }
+        }
+        if Library.last-scan != "" && !Library.scanning: Text {
+            text: Library.last-scan;
+            font-size: 14px;
+            color: Theme.text-secondary;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            padding-top: 12px;
+
+            Text {
+                text: "Log";
+                font-size: 17px;
+                font-weight: 700;
+                color: Theme.text;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            // An admin reads the server's log here too.
+            if Server.admin: ChoiceButton {
+                text: "Freya";
+                selected: App.log-source == "freya";
+                clicked => { App.set-log-source("freya"); }
+            }
+            if Server.admin: ChoiceButton {
+                text: "Server";
+                selected: App.log-source == "server";
+                clicked => { App.set-log-source("server"); }
+            }
+            if Server.admin: Rectangle { width: 12px; }
+            ChoiceButton {
+                text: "Errors";
+                selected: App.log-level == "error";
+                clicked => { App.set-log-level("error"); }
+            }
+            ChoiceButton {
+                text: "Warnings";
+                selected: App.log-level == "warning";
+                clicked => { App.set-log-level("warning"); }
+            }
+            ChoiceButton {
+                text: "Info";
+                selected: App.log-level == "info";
+                clicked => { App.set-log-level("info"); }
+            }
+            ChoiceButton {
+                text: "Debug";
+                selected: App.log-level == "debug";
+                clicked => { App.set-log-level("debug"); }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            background: Theme.surface;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Theme.divider;
+            clip: true;
+
+            if App.log.length == 0: Text {
+                text: "Nothing logged at this level";
+                font-size: 14px;
+                color: Theme.text-secondary;
+            }
+            ListView {
+                for entry in App.log: VerticalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    spacing: 2px;
+                    accessible-role: AccessibleRole.text;
+                    accessible-label: entry.time + ", " + entry.level + ": " + entry.message;
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+
+                        Text {
+                            text: entry.time;
+                            font-size: 13px;
+                            color: Theme.text-secondary;
+                        }
+                        Text {
+                            text: entry.level == "error" ? "Error"
+                                : entry.level == "warning" ? "Warning"
+                                : entry.level == "info" ? "Info" : "Debug";
+                            font-size: 13px;
+                            font-weight: 700;
+                            color: entry.level == "error" ? Theme.danger
+                                : entry.level == "warning" ? Theme.accent-text
+                                : Theme.text-secondary;
+                        }
+                    }
+                    Text {
+                        text: entry.message;
+                        font-size: 14px;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component AboutView inherits Rectangle {
+    /// Show the update's notes, and install it.
+    callback show-update();
+
+    property <string> state: Updates.state;
+
+    SettingsPage {
+        width: 100%;
+        height: 100%;
+        title: "About Freya";
+
+        HorizontalLayout {
+            spacing: 20px;
+            alignment: start;
+
+            Image {
+                width: 88px;
+                height: 88px;
+                source: @image-url("freya-icon.png");
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 3px;
+
+                Text {
+                    text: "Freya";
+                    font-size: 22px;
+                    font-weight: 700;
+                    color: Theme.text;
+                }
+                Text {
+                    text: "Version " + App.version + (App.build-date != "" ? " · built " + App.build-date : "");
+                    font-size: 14px;
+                    color: Theme.text-secondary;
+                }
+                Text {
+                    text: "A music player you can make look your own.";
+                    font-size: 14px;
+                    color: Theme.text-secondary;
+                }
+            }
+        }
+
+        SettingsSection {
+            title: "Updates";
+
+            SettingsRow {
+                label: root.state == "checking" ? "Looking for updates…"
+                    : root.state == "up-to-date" ? "Freya is up to date."
+                    : root.state == "available" ? "Freya " + Updates.version + " is available."
+                    : root.state == "downloading" ? "Downloading Freya " + Updates.version + "…"
+                    : root.state == "installed" ? "Restarting into Freya " + Updates.version + "…"
+                    : root.state == "failed" ? "The update did not work."
+                    : "Not checked yet.";
+                detail: root.state == "failed" ? Updates.error : "";
+
+                VerticalLayout {
+                    alignment: center;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+
+                        if root.state == "available": TextButton {
+                            text: "Release notes";
+                            clicked => { App.open-link("releases"); }
+                        }
+                        if root.state == "available": TextButton {
+                            text: "Update…";
+                            primary: true;
+                            clicked => { root.show-update(); }
+                        }
+                        TextButton {
+                            text: "Check for updates";
+                            clicked => { Updates.check(); }
+                        }
+                    }
+                }
+            }
+            SettingsRow {
+                divided: true;
+                label: "Check for updates automatically";
+                detail: "When Freya starts and once a day. Updates are only installed when you ask.";
+
+                VerticalLayout {
+                    alignment: center;
+
+                    Toggle {
+                        label: "Check for updates automatically";
+                        checked: Updates.check-automatically;
+                        toggled => { Updates.set-check-automatically(!Updates.check-automatically); }
+                    }
+                }
+            }
+        }
+
+        SettingsSection {
+            title: "Links";
+
+            LinkRow {
+                icon: Icons.code;
+                text: "GitHub";
+                clicked => { App.open-link("github"); }
+            }
+            LinkRow {
+                icon: Icons.document;
+                text: "Release Notes";
+                clicked => { App.open-link("releases"); }
+            }
+            LinkRow {
+                icon: Icons.bubble;
+                text: "Report an Issue";
+                clicked => { App.open-link("issues"); }
+            }
+            LinkRow {
+                icon: Icons.check;
+                text: "License";
+                clicked => { App.open-link("license"); }
+            }
+            LinkRow {
+                icon: Icons.document;
+                text: "Third-Party Licenses";
+                clicked => { App.open-link("licenses"); }
+            }
+        }
+
+        SettingsSection {
+            title: "Made with";
+
+            HorizontalLayout {
+                alignment: start;
+
+                AboutSlint {
+                    width: 240px;
+                    height: 130px;
+                }
+            }
+            Text {
+                text: "© 2026 Alexander Vikman. MIT or Apache-2.0.";
+                font-size: 13px;
+                color: Theme.text-secondary;
+            }
+        }
+    }
+}

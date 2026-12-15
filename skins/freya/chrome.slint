@@ -1,0 +1,1153 @@
+// Window chrome: sidebar navigation, toolbar, menus, and window controls.
+
+import { Player, Playlist, Playlists, Visualizer, Library, App, Updates, Server, PlaybackState } from "@freya/v1.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Icons } from "theme.slint";
+import { Icon, IconButton, MenuRow, ActivityRow, MenuHeading, MenuSurface, MenuDivider, ChoiceButton, TitleBarArea } from "controls.slint";
+import { PlaylistNameForm, DeletePlaylistForm } from "playlist.slint";
+import { SearchField } from "library.slint";
+import { AddStationForm } from "radio.slint";
+import { StreamUrlForm } from "dialogs.slint";
+
+/// A heading in the navigation, with an add button when `add-label` is set.
+component SidebarHeading inherits HorizontalLayout {
+    in property <string> text;
+    /// Read by screen readers, and shown as the add button's tooltip.
+    in property <string> add-label;
+    callback add();
+
+    padding-left: 10px;
+    padding-top: 14px;
+    padding-bottom: 4px;
+    height: self.add-label == "" ? self.preferred-height : 48px;
+
+    Text {
+        horizontal-stretch: 1;
+        text: root.text;
+        font-size: 13px;
+        font-weight: 600;
+        color: Theme.text-secondary;
+        vertical-alignment: center;
+    }
+    if root.add-label != "": IconButton {
+        icon: Icons.plus;
+        stroked: true;
+        size: 26px;
+        label: root.add-label;
+        clicked => { root.add(); }
+    }
+}
+
+/// An entry in the navigation.
+component SidebarItem inherits Rectangle {
+    in property <string> icon;
+    in property <string> text;
+    /// A count after the name, like the number of tracks; may be empty.
+    in property <string> badge;
+    in property <bool> selected;
+    callback clicked;
+
+    height: 34px;
+    border-radius: 8px;
+    // The usual hover color is the navigation's own color in light mode, so use a darker one.
+    background: selected ? Theme.selection : (touch.has-hover ? Theme.pressed : transparent);
+    accessible-role: button;
+    accessible-label: text;
+    accessible-checkable: true;
+    accessible-checked: selected;
+    accessible-action-default => { root.clicked(); }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+
+        VerticalLayout {
+            alignment: center;
+
+            Icon {
+                width: 18px;
+                height: 18px;
+                data: root.icon;
+                stroked: true;
+                color: root.selected ? Theme.accent-text : Theme.text-secondary;
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            color: Theme.text;
+            font-weight: root.selected ? 600 : 400;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.badge != "": Text {
+            text: root.badge;
+            font-size: 13px;
+            color: Theme.text-secondary;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// One of the window buttons a frameless window has on Windows: as wide as the system's, the
+/// height of the top bar, with a glyph drawn in a 10-pixel box.
+component WindowButton inherits Rectangle {
+    in property <string> glyph;
+    in property <string> label;
+    /// Close: red under the pointer, as the system's.
+    in property <bool> danger;
+    callback clicked;
+
+    width: 46px;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.clicked(); }
+    background: root.danger && touch.has-hover ? (touch.pressed ? #c42b1cd0 : #c42b1c)
+        : touch.pressed ? Theme.pressed
+        : touch.has-hover ? Theme.hover : transparent;
+
+    Path {
+        width: 10px;
+        height: 10px;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: root.glyph;
+        fill: transparent;
+        stroke: root.danger && touch.has-hover ? #ffffff : Theme.text;
+        stroke-width: 1px;
+    }
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+/// Minimize, maximize and close, at the right of the top bar, when the skin draws them.
+export component WindowControls inherits HorizontalLayout {
+    WindowButton {
+        glyph: "M0 5 H10";
+        label: "Minimize";
+        clicked => { App.minimize-window(); }
+    }
+    WindowButton {
+        // Restore: one window behind another.
+        glyph: App.window-maximized
+            ? "M2.5 2.5 V0.5 H9.5 V7.5 H7.5 M0.5 2.5 H7.5 V9.5 H0.5 Z"
+            : "M0.5 0.5 H9.5 V9.5 H0.5 Z";
+        label: App.window-maximized ? "Restore" : "Maximize";
+        clicked => { App.toggle-maximize-window(); }
+    }
+    WindowButton {
+        glyph: "M0 0 L10 10 M10 0 L0 10";
+        label: "Close";
+        danger: true;
+        clicked => { App.close-window(); }
+    }
+}
+
+/// Whether the navigation shows, for the check mark at it in the app's menu.
+export global AppMenu {
+    in-out property <bool> navigation: true;
+}
+
+/// The app's menu, from a button at the top left of the window where the system has no menu bar
+/// for it (Windows, Linux): its menus, and the items of the one pointed at beside them.
+component AppMenuButton inherits Rectangle {
+    /// An item chosen, by what it does (see `menu-action` in FreyaSkin).
+    callback act(string);
+
+    property <string> open;
+    property <int> open-at;
+    /// The menu pointed at: opened at once when none is open, else a moment later unless
+    /// another is pointed at meanwhile, so the mouse can cross another on its way to the items.
+    property <string> pointed;
+    property <int> pointed-at;
+
+    pointing := Timer {
+        interval: 120ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.open = root.pointed;
+            root.open-at = root.pointed-at;
+        }
+    }
+
+    width: button.width;
+
+    button := IconButton {
+        y: (parent.height - self.height) / 2;
+        icon: Icons.more;
+        size: 32px;
+        label: "Menu";
+        tooltip: "Menu";
+        clicked => {
+            root.open = "";
+            popup.show();
+        }
+    }
+
+    popup := PopupWindow {
+        x: button.x;
+        y: button.y + button.height + 4px;
+        close-policy: close-on-click-outside;
+
+        HorizontalLayout {
+            alignment: start;
+            spacing: 4px;
+
+            VerticalLayout {
+                alignment: start;
+
+                MenuSurface {
+                    width: 190px;
+
+                    VerticalLayout {
+                        padding: 6px;
+
+                        for menu[i] in ["File", "Edit", "View", "Playback", "Help"]: MenuRow {
+                            text: menu;
+                            submenu: true;
+                            background: root.open == menu ? Theme.hover : transparent;
+                            changed hovered => {
+                                if (self.hovered && root.open == "") {
+                                    pointing.running = false;
+                                    root.open = menu;
+                                    root.open-at = i;
+                                } else if (self.hovered && root.open != menu) {
+                                    root.pointed = menu;
+                                    root.pointed-at = i;
+                                    pointing.running = false;
+                                    pointing.running = true;
+                                } else if (!self.hovered && root.pointed == menu) {
+                                    pointing.running = false;
+                                }
+                            }
+                            activated => {
+                                pointing.running = false;
+                                root.open = menu;
+                                root.open-at = i;
+                            }
+                        }
+                    }
+                }
+            }
+            // The items of the menu pointed at, beside it.
+            if root.open != "": VerticalLayout {
+                alignment: start;
+                padding-top: root.open-at * 32px;
+
+                MenuSurface {
+                    width: 300px;
+
+                    VerticalLayout {
+                        if root.open == "File": VerticalLayout {
+                            padding: 6px;
+                            MenuRow {
+                                text: "New playlist…";
+                                shortcut: "Ctrl+N";
+                                activated => {
+                                    root.act("new-playlist");
+                                    popup.close();
+                                }
+                            }
+                            MenuRow {
+                                text: "Keep Up Next as playlist…";
+                                activated => {
+                                    root.act("keep-queue");
+                                    popup.close();
+                                }
+                            }
+                            MenuDivider { }
+                            MenuRow {
+                                text: "Open playlist file…";
+                                shortcut: "Ctrl+O";
+                                activated => {
+                                    root.act("open-playlist-file");
+                                    popup.close();
+                                }
+                            }
+                            MenuRow {
+                                text: "Save Up Next as playlist file…";
+                                activated => {
+                                    root.act("save-playlist-file");
+                                    popup.close();
+                                }
+                            }
+                            MenuRow {
+                                text: "Play stream URL…";
+                                shortcut: "Ctrl+U";
+                                activated => {
+                                    root.act("play-url");
+                                    popup.close();
+                                }
+                            }
+                            MenuRow {
+                                text: "Add files to Up Next…";
+                                activated => {
+                                    root.act("add-files");
+                                    popup.close();
+                                }
+                            }
+                            MenuRow {
+                                text: "Add folder to Up Next…";
+                                activated => {
+                                    root.act("add-folder");
+                                    popup.close();
+                                }
+                            }
+                            MenuDivider { }
+                            MenuRow {
+                                enabled: Server.chosen;
+                                text: "Log out";
+                                shortcut: "Ctrl+Shift+W";
+                                activated => {
+                                    root.act("log-out");
+                                    popup.close();
+                                }
+                            }
+                            MenuRow {
+                                text: "Exit";
+                                shortcut: "Ctrl+Shift+Q";
+                                activated => {
+                                    root.act("quit");
+                                    popup.close();
+                                }
+                            }
+                        }
+                        if root.open == "Edit": VerticalLayout {
+                            padding: 6px;
+                            MenuRow {
+                                text: "Remove selected from Up Next";
+                                activated => {
+                                    root.act("remove-selected");
+                                    popup.close();
+                                }
+                            }
+                            MenuRow {
+                                text: "Clear Up Next";
+                                activated => {
+                                    root.act("clear-queue");
+                                    popup.close();
+                                }
+                            }
+                            MenuDivider { }
+                            MenuRow {
+                                enabled: App.view == "playlist";
+                                text: "Rename playlist…";
+                                activated => {
+                                    root.act("rename-playlist");
+                                    popup.close();
+                                }
+                            }
+                            MenuRow {
+                                enabled: App.view == "playlist";
+                                text: "Delete playlist…";
+                                activated => {
+                                    root.act("delete-playlist");
+                                    popup.close();
+                                }
+                            }
+                            MenuDivider { }
+                            MenuRow {
+                                enabled: Server.admin;
+                                text: "Library folders…";
+                                activated => {
+                                    root.act("folders");
+                                    popup.close();
+                                }
+                            }
+                            MenuRow {
+                                enabled: Server.admin;
+                                text: Library.scanning ? "Stop Scanning" : "Scan Library";
+                                activated => {
+                                    root.act("scan");
+                                    popup.close();
+                                }
+                            }
+                            MenuDivider { }
+                            MenuRow {
+                                text: "Settings";
+                                shortcut: "Ctrl+,";
+                                activated => {
+                                    root.act("settings");
+                                    popup.close();
+                                }
+                            }
+                        }
+                        if root.open == "View": VerticalLayout {
+                            padding: 6px;
+                            MenuRow {
+                                text: "Up Next";
+                                activated => {
+                                    root.act("queue");
+                                    popup.close();
+                                }
+                            }
+                            MenuRow {
+                                text: "Library";
+                                activated => {
+                                    root.act("library");
+                                    popup.close();
+                                }
+                            }
+                            MenuRow {
+                                text: "Radio";
+                                activated => {
+                                    root.act("radio");
+                                    popup.close();
+                                }
+                            }
+                            MenuRow {
+                                text: "Visualizer";
+                                activated => {
+                                    root.act("visualizer");
+                                    popup.close();
+                                }
+                            }
+                            MenuRow {
+                                text: "Equalizer";
+                                activated => {
+                                    root.act("equalizer");
+                                    popup.close();
+                                }
+                            }
+                            MenuRow {
+                                text: "Activity";
+                                activated => {
+                                    root.act("activity");
+                                    popup.close();
+                                }
+                            }
+                            MenuDivider { }
+                            MenuRow {
+                                text: "Navigation";
+                                checked: AppMenu.navigation;
+                                activated => {
+                                    root.act("navigation");
+                                    popup.close();
+                                }
+                            }
+                            MenuRow {
+                                text: "Full screen visualizer";
+                                activated => {
+                                    root.act("full-screen");
+                                    popup.close();
+                                }
+                            }
+                        }
+                        if root.open == "Playback": VerticalLayout {
+                            padding: 6px;
+                            MenuRow {
+                                text: Player.state == PlaybackState.playing ? "Pause" : "Play";
+                                activated => {
+                                    root.act("play-pause");
+                                    popup.close();
+                                }
+                            }
+                            MenuRow {
+                                text: "Next";
+                                shortcut: "Ctrl+→";
+                                activated => {
+                                    root.act("next");
+                                    popup.close();
+                                }
+                            }
+                            MenuRow {
+                                text: "Previous";
+                                shortcut: "Ctrl+←";
+                                activated => {
+                                    root.act("previous");
+                                    popup.close();
+                                }
+                            }
+                            MenuRow {
+                                text: "Stop";
+                                activated => {
+                                    root.act("stop");
+                                    popup.close();
+                                }
+                            }
+                            MenuDivider { }
+                            MenuRow {
+                                text: "Shuffle";
+                                shortcut: "Ctrl+S";
+                                checked: Playlist.shuffle;
+                                activated => {
+                                    root.act("shuffle");
+                                    popup.close();
+                                }
+                            }
+                            MenuRow {
+                                text: "Repeat";
+                                shortcut: "Ctrl+R";
+                                checked: Playlist.repeat;
+                                activated => {
+                                    root.act("repeat");
+                                    popup.close();
+                                }
+                            }
+                            MenuDivider { }
+                            MenuRow {
+                                text: "Volume up";
+                                shortcut: "Ctrl+↑";
+                                activated => {
+                                    root.act("volume-up");
+                                    popup.close();
+                                }
+                            }
+                            MenuRow {
+                                text: "Volume down";
+                                shortcut: "Ctrl+↓";
+                                activated => {
+                                    root.act("volume-down");
+                                    popup.close();
+                                }
+                            }
+                            MenuRow {
+                                text: "Mute";
+                                checked: Player.muted;
+                                activated => {
+                                    root.act("mute");
+                                    popup.close();
+                                }
+                            }
+                        }
+                        if root.open == "Help": VerticalLayout {
+                            padding: 6px;
+                            MenuRow {
+                                text: "About Freya";
+                                activated => {
+                                    root.act("about");
+                                    popup.close();
+                                }
+                            }
+                            MenuDivider { }
+                            MenuRow {
+                                text: "Freya on GitHub";
+                                external: true;
+                                activated => {
+                                    root.act("github");
+                                    popup.close();
+                                }
+                            }
+                            MenuRow {
+                                text: "Report a problem";
+                                external: true;
+                                activated => {
+                                    root.act("issues");
+                                    popup.close();
+                                }
+                            }
+                            MenuRow {
+                                text: "Third-party licenses";
+                                external: true;
+                                activated => {
+                                    root.act("licenses");
+                                    popup.close();
+                                }
+                            }
+                            MenuDivider { }
+                            MenuRow {
+                                text: "Check for updates…";
+                                activated => {
+                                    root.act("updates");
+                                    popup.close();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Back and forward through where the window has been, as in a web browser: at the top left,
+/// after the window buttons; and the app's menu before them where the system has no menu bar.
+component NavButtons inherits HorizontalLayout {
+    /// An item of the app's menu chosen.
+    callback menu-action(string);
+
+    spacing: 2px;
+
+    if Platform.os != OperatingSystemType.macos: AppMenuButton {
+        act(name) => { root.menu-action(name); }
+    }
+
+    IconButton {
+        y: (parent.height - self.height) / 2;
+        icon: Icons.back;
+        stroked: true;
+        size: 32px;
+        label: "Back";
+        tooltip: Platform.os == OperatingSystemType.macos ? "Back (⌘[)" : "Back (Alt+←)";
+        enabled: App.can-go-back;
+        clicked => { App.go-back(); }
+    }
+    IconButton {
+        y: (parent.height - self.height) / 2;
+        icon: Icons.chevron;
+        stroked: true;
+        size: 32px;
+        label: "Forward";
+        tooltip: Platform.os == OperatingSystemType.macos ? "Forward (⌘])" : "Forward (Alt+→)";
+        enabled: App.can-go-forward;
+        clicked => { App.go-forward(); }
+    }
+}
+
+export component Sidebar inherits Rectangle {
+    in property <string> view;
+    /// A view chosen: "radio", "queue", "playlist", "visualizer" or "equalizer".
+    callback selected(string);
+    /// A library section chosen: "albums", "artists", "genres", "recently-added",
+    /// "recently-played" or "most-played".
+    callback show-section(string);
+    /// The note that an update is available was clicked.
+    callback show-update();
+    /// An item of the app's menu chosen.
+    callback menu-action(string);
+    /// As high as the toolbar beside it, so the panels below them start level.
+    in property <length> top-height: 48px;
+
+    VerticalLayout {
+        // The window buttons, when the skin draws into the title bar, then back and forward;
+        // empty room there moves the window, as a title bar would. Under the system's own
+        // title bar, back and forward have a row of their own.
+        Rectangle {
+            height: max(root.top-height, App.window-buttons-width > 0 || App.window-controls ? App.title-bar-height : 48px);
+
+            if App.window-buttons-width > 0 || App.window-controls: TitleBarArea { }
+            HorizontalLayout {
+                padding-left: App.window-buttons-width > 0 ? App.window-buttons-width : 10px;
+                alignment: start;
+
+                NavButtons {
+                    menu-action(name) => { root.menu-action(name); }
+                }
+            }
+        }
+        // All of it scrolls when the window is too low for everything, playlists included: in
+        // a panel of its own, as the page beside it is.
+        Rectangle {
+            vertical-stretch: 1;
+            background: Theme.sidebar;
+            border-radius: 8px;
+            clip: true;
+
+        ScrollView {
+            width: 100%;
+            height: 100%;
+            content-width: self.visible-width;
+
+            VerticalLayout {
+                padding: 10px;
+                padding-top: 6px;
+                spacing: 2px;
+                alignment: start;
+
+                SidebarHeading { text: "Library"; }
+                SidebarItem {
+                    icon: Icons.album;
+                    text: "Albums";
+                    selected: root.view == "library" && Library.section == "albums";
+                    clicked => { root.show-section("albums"); }
+                }
+                SidebarItem {
+                    icon: Icons.artist;
+                    text: "Artists";
+                    selected: root.view == "library" && Library.section == "artists";
+                    clicked => { root.show-section("artists"); }
+                }
+                SidebarItem {
+                    icon: Icons.genre;
+                    text: "Genres";
+                    selected: root.view == "library" && Library.section == "genres";
+                    clicked => { root.show-section("genres"); }
+                }
+                SidebarItem {
+                    icon: Icons.playlist;
+                    text: "Playlists";
+                    selected: (root.view == "library" && Library.section == "playlists") || root.view == "playlist";
+                    clicked => { root.show-section("playlists"); }
+                }
+                SidebarHeading { text: "Radio"; }
+                SidebarItem {
+                    icon: Icons.radio;
+                    text: "Stations";
+                    selected: root.view == "radio";
+                    clicked => { root.selected("radio"); }
+                }
+                SidebarHeading { text: "Queue"; }
+                SidebarItem {
+                    icon: Icons.queue;
+                    text: "Up Next";
+                    badge: Playlist.rows.length > 0 ? "" + Playlist.rows.length : "";
+                    selected: root.view == "queue";
+                    clicked => { root.selected("queue"); }
+                }
+                SidebarHeading { text: "Sound"; }
+                SidebarItem {
+                    icon: Icons.spectrum;
+                    text: "Visualizer";
+                    selected: root.view == "visualizer";
+                    clicked => { root.selected("visualizer"); }
+                }
+                SidebarItem {
+                    icon: Icons.sliders;
+                    text: "Equalizer";
+                    selected: root.view == "equalizer";
+                    clicked => { root.selected("equalizer"); }
+                }
+            }
+        }
+        if Updates.state == "available" || Updates.state == "downloading": VerticalLayout {
+            padding: 10px;
+            padding-bottom: 0;
+
+            Rectangle {
+                height: 34px;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Theme.divider;
+                background: pill-touch.has-hover ? Theme.hover : Theme.surface;
+                accessible-role: button;
+                accessible-label: pill-text.text;
+                accessible-action-default => { root.show-update(); }
+
+                pill-text := Text {
+                    x: 12px;
+                    width: parent.width - 24px;
+                    text: Updates.state == "downloading" ? "Downloading Freya " + Updates.version + "…"
+                        : "Freya " + Updates.version + " is available";
+                    font-size: 14px;
+                    font-weight: 600;
+                    color: Theme.accent-text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                pill-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.show-update(); }
+                }
+            }
+        }
+        }
+    }
+}
+
+/// The bar above the content: the navigation button, back, the view's title and actions,
+/// search, and the menu.
+/// The account's button: its user's initial in a circle, which opens the account's menu.
+component AccountButton inherits Rectangle {
+    callback clicked();
+
+    width: 36px;
+    height: 36px;
+    border-radius: 18px;
+    background: touch.has-hover ? Theme.pressed : transparent;
+    accessible-role: button;
+    accessible-label: "Account: " + Server.user;
+    accessible-action-default => { root.clicked(); }
+
+    Rectangle {
+        width: 28px;
+        height: 28px;
+        border-radius: 14px;
+        background: Theme.accent;
+
+        Text {
+            text: Server.user-initial;
+            font-size: 14px;
+            font-weight: 700;
+            color: Theme.on-accent;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component Toolbar inherits HorizontalLayout {
+    /// Room kept free at the left, for the window buttons.
+    in property <length> inset;
+    /// Whether back and forward show here: while the navigation, their own place, is hidden.
+    in property <bool> nav-buttons;
+    in property <string> view;
+    in property <bool> can-go-back;
+    callback toggle-sidebar();
+    callback back();
+    /// Where the search field is in the window, and whether the keyboard is in it, for the
+    /// matches under it.
+    out property <length> search-x: search.absolute-position.x;
+    out property <length> search-bottom: search.absolute-position.y + search.height;
+    out property <length> search-width: search.width;
+    out property <bool> search-typing: search.typing;
+    out property <string> search-text: search.text;
+    callback search-edited();
+    callback search-accepted();
+    /// After a playlist was made from Up Next ("playlist") or deleted ("queue").
+    callback show-view(string);
+    /// "Check for Updates…" in the menu.
+    callback check-updates();
+    /// Show the visualizer full screen.
+    callback full-screen();
+    /// "Library Folders…" in the menu.
+    callback manage-folders();
+    /// Settings, on the Server tab.
+    callback show-server();
+    /// An item of the app's menu chosen.
+    callback menu-action(string);
+
+    /// What the name form is for: making a playlist, keeping Up Next as one, or renaming one.
+    property <string> naming: "save-queue";
+    /// Where the forms and menus at the right end: before the window buttons, if any.
+    property <length> right-edge: App.window-controls ? 150px : 12px;
+
+    /// Opens the form for a playlist's name: "create", "save-queue" or "rename".
+    public function name-playlist(naming: string) {
+        root.naming = naming;
+        name-popup.show();
+    }
+
+    public function delete-playlist() {
+        delete-popup.show();
+    }
+
+    /// Opens the form for a stream's address, to play it.
+    public function play-url() {
+        url-popup.show();
+    }
+
+    public function focus-search() {
+        search.focus();
+    }
+
+    /// Station being edited in `station-popup` (-1 when adding a new one).
+    property <int> station-edit-index: -1;
+    property <string> station-edit-name;
+    property <string> station-edit-url;
+
+    /// Opens the form for a new radio station.
+    public function add-station() {
+        root.station-edit-index = -1;
+        root.station-edit-name = "";
+        root.station-edit-url = "";
+        station-popup.show();
+    }
+
+    /// Opens the form to edit an existing saved station.
+    public function edit-station(index: int, name: string, url: string) {
+        root.station-edit-index = index;
+        root.station-edit-name = name;
+        root.station-edit-url = url;
+        station-popup.show();
+    }
+
+    height: 56px;
+    padding-left: max(10px, root.inset);
+    padding-right: App.window-controls ? 0 : 12px;
+    spacing: 6px;
+
+    // Back and forward live in the navigation; with it hidden, here in its place.
+    if root.nav-buttons: NavButtons {
+        menu-action(name) => { root.menu-action(name); }
+    }
+    IconButton {
+        icon: Icons.sidebar;
+        stroked: true;
+        size: 36px;
+        label: "Navigation";
+        tooltip: "Show or hide the navigation";
+        clicked => { root.toggle-sidebar(); }
+    }
+    // What is shown says its own title, at the top of the page: none here.
+    Rectangle { horizontal-stretch: 1; }
+
+    // The view's own actions. Up Next has none: what plays comes from the library, and a track
+    // leaves it by its menu, or by Delete.
+    if root.view == "visualizer": VerticalLayout {
+        alignment: center;
+
+        ChoiceButton {
+            text: "Spectrum";
+            selected: Visualizer.mode == "spectrum";
+            clicked => { Visualizer.set-mode("spectrum"); }
+        }
+    }
+    if root.view == "visualizer": VerticalLayout {
+        alignment: center;
+
+        ChoiceButton {
+            text: "Oscilloscope";
+            selected: Visualizer.mode == "oscilloscope";
+            clicked => { Visualizer.set-mode("oscilloscope"); }
+        }
+    }
+    if root.view == "visualizer": VerticalLayout {
+        alignment: center;
+
+        ChoiceButton {
+            text: "Hologram";
+            selected: Visualizer.mode == "hologram";
+            clicked => { Visualizer.set-mode("hologram"); }
+        }
+    }
+    if root.view == "visualizer": VerticalLayout {
+        alignment: center;
+
+        ChoiceButton {
+            text: "Off";
+            selected: Visualizer.mode == "off";
+            clicked => { Visualizer.set-mode("off"); }
+        }
+    }
+    if root.view == "visualizer": IconButton {
+        icon: Icons.expand;
+        stroked: true;
+        size: 36px;
+        label: "Full screen";
+        tooltip: "Full screen (F)";
+        clicked => { root.full-screen(); }
+    }
+
+    VerticalLayout {
+        alignment: center;
+        padding-left: 8px;
+
+        search := SearchField {
+            width: 240px;
+            edited => { root.search-edited(); }
+            accepted => { root.search-accepted(); }
+        }
+    }
+    // A server that cannot be reached, is of another version, or wants logging in again:
+    // marked here until it is back, without hiding anything.
+    if Server.chosen && (Server.state == "unreachable" || Server.state == "log-in" || Server.state == "version"): IconButton {
+        icon: Icons.server;
+        stroked: true;
+        size: 36px;
+        badge: true;
+        label: Server.state == "log-in" ? "Log in to " + Server.name
+            : Server.state == "version" ? "Freya and its server differ"
+            : Server.name + " cannot be reached";
+        tooltip: Server.state == "log-in" ? "Log in to " + Server.name + " again"
+            : Server.state == "version" ? Server.error
+            : "Freya cannot reach " + Server.name + ". It tries again by itself.";
+        clicked => { root.show-server(); }
+    }
+    IconButton {
+        icon: Icons.clock;
+        stroked: true;
+        size: 36px;
+        checked: root.view == "recents";
+        label: "Recents";
+        tooltip: "Recents";
+        clicked => { root.menu-action("recents"); }
+    }
+    activity := IconButton {
+        icon: Icons.activity;
+        stroked: true;
+        size: 36px;
+        // In the accent color while Freya does something in the background.
+        checked: App.activities.length > 0;
+        label: "Activity";
+        tooltip: App.activities.length == 0 ? "Activity"
+            : App.activities.length == 1 ? App.activities[0].title
+            : App.activities[0].title + ", and " + (App.activities.length - 1) + " more";
+        clicked => { activity-popup.show(); }
+    }
+    if Server.chosen && Server.user != "": VerticalLayout {
+        alignment: center;
+
+        account := AccountButton {
+            clicked => { account-popup.show(); }
+        }
+    }
+    if App.window-controls: Rectangle { width: 6px; }
+    if App.window-controls: WindowControls { }
+
+    // What Freya is doing.
+    activity-popup := PopupWindow {
+        x: activity.x + activity.width - 320px;
+        y: activity.y + activity.height;
+        width: 320px;
+        close-policy: close-on-click-outside;
+
+        MenuSurface {
+            VerticalLayout {
+                padding: 6px;
+
+                MenuHeading { text: "Activity"; }
+                for doing in App.activities: ActivityRow {
+                    text: doing.title;
+                    detail: doing.detail;
+                    busy: true;
+                    cancel: doing.cancel;
+                }
+                if App.activities.length == 0: ActivityRow {
+                    text: "Nothing is running in the background";
+                }
+                MenuDivider { }
+                MenuRow {
+                    text: "Show activity and log";
+                    activated => {
+                        activity-popup.close();
+                        root.show-view("activity");
+                    }
+                }
+            }
+        }
+    }
+
+    // The account's menu, under its button at the right.
+    account-popup := PopupWindow {
+        x: root.width - self.width - root.right-edge;
+        y: root.height;
+        width: 260px;
+        close-policy: close-on-click-outside;
+
+        MenuSurface {
+            VerticalLayout {
+                padding: 6px;
+
+                VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    spacing: 2px;
+
+                    Text {
+                        text: Server.user;
+                        font-size: 15px;
+                        font-weight: 600;
+                        color: Theme.text;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: (Server.admin ? "Admin" : "Listener") + " · " + Server.name;
+                        font-size: 13px;
+                        color: Theme.text-secondary;
+                        overflow: elide;
+                    }
+                }
+                MenuDivider { }
+                MenuRow {
+                    text: "Account";
+                    external: true;
+                    activated => {
+                        Server.change-password();
+                        account-popup.close();
+                    }
+                }
+                MenuRow {
+                    text: "Settings";
+                    activated => {
+                        root.show-view("settings");
+                        account-popup.close();
+                    }
+                }
+                MenuRow {
+                    text: "Activity";
+                    activated => {
+                        root.show-view("activity");
+                        account-popup.close();
+                    }
+                }
+                MenuRow {
+                    text: "About Freya";
+                    activated => {
+                        root.show-view("about");
+                        account-popup.close();
+                    }
+                }
+                MenuDivider { }
+                MenuRow {
+                    text: "Log out";
+                    activated => {
+                        Server.log-out();
+                        account-popup.close();
+                    }
+                }
+            }
+        }
+    }
+
+    name-popup := PopupWindow {
+        x: root.width - self.width - root.right-edge;
+        y: root.height;
+        width: 320px;
+        close-policy: close-on-click-outside;
+
+        PlaylistNameForm {
+            title: root.naming == "rename" ? "Rename the playlist"
+                : root.naming == "create" ? "New playlist"
+                : "Keep Up Next as a playlist";
+            action: root.naming == "rename" ? "Rename" : root.naming == "create" ? "Create" : "Keep";
+            initial: root.naming == "rename" && Playlists.shown >= 0 ? Playlists.playlists[Playlists.shown].name : "";
+            submit(name) => {
+                if (root.naming == "rename") {
+                    Playlists.rename(name);
+                } else if (root.naming == "create") {
+                    Playlists.create(name);
+                } else {
+                    Playlists.save-queue(name);
+                }
+            }
+            saved => {
+                name-popup.close();
+                root.show-view("playlist");
+            }
+            cancelled => { name-popup.close(); }
+        }
+    }
+
+    delete-popup := PopupWindow {
+        x: root.width - self.width - root.right-edge;
+        y: root.height;
+        width: 320px;
+        close-policy: close-on-click-outside;
+
+        DeletePlaylistForm {
+            deleted => {
+                delete-popup.close();
+                root.show-view("queue");
+            }
+            cancelled => { delete-popup.close(); }
+        }
+    }
+
+    station-popup := PopupWindow {
+        x: root.width - self.width - root.right-edge;
+        y: root.height;
+        width: 400px;
+        close-policy: close-on-click-outside;
+
+        AddStationForm {
+            editing-index: root.station-edit-index;
+            initial-name: root.station-edit-name;
+            initial-url: root.station-edit-url;
+            done => { station-popup.close(); }
+        }
+    }
+
+    url-popup := PopupWindow {
+        x: root.width - self.width - root.right-edge;
+        y: root.height;
+        width: 380px;
+        close-policy: close-on-click-outside;
+
+        StreamUrlForm {
+            done => { url-popup.close(); }
+        }
+    }
+}

@@ -138,17 +138,43 @@ pub(crate) struct Output {
     config: cpal::SupportedStreamConfig,
 }
 
+/// Names of available audio output devices on this computer, sorted and deduplicated.
+pub fn output_devices() -> Vec<String> {
+    let Ok(devices) = cpal::default_host().output_devices() else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = devices
+        .filter(|d| d.default_output_config().is_ok())
+        .map(|d| d.to_string())
+        .filter(|name| !name.is_empty())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 impl Output {
-    pub fn open_default() -> Result<Self, Error> {
-        let (device, config) = default_device()?;
+    /// Opens the named output device, or the system default when `name` is `None` or empty.
+    pub fn open(name: Option<&str>) -> Result<Self, Error> {
+        let (device, config) = match name.filter(|n| !n.is_empty()) {
+            Some(wanted) => named_device(wanted).or_else(|e| {
+                log::warn!("audio device {wanted:?} unavailable ({e}); using system default");
+                default_device()
+            })?,
+            None => default_device()?,
+        };
         log::info!("output: {device} {config:?}");
         Ok(Self { device, config })
     }
 
-    /// The default output device, in `format`: for a new device when the one the engine plays
-    /// for is gone, as the engine keeps its rate and channels.
-    pub fn open_default_in(format: &DeviceFormat) -> Result<Self, Error> {
-        let (device, config) = default_device()?;
+    /// The named output device (or system default when `name` is `None`), in `format`: for a new
+    /// device when switching outputs or replacing a lost one, as the engine keeps its rate and
+    /// channels.
+    pub fn open_in(name: Option<&str>, format: &DeviceFormat) -> Result<Self, Error> {
+        let (device, config) = match name.filter(|n| !n.is_empty()) {
+            Some(wanted) => named_device(wanted)?,
+            None => default_device()?,
+        };
         let channels = u16::try_from(format.channels).unwrap_or(0);
         let config = if config.sample_rate() == format.sample_rate && config.channels() == channels
         {
@@ -167,6 +193,11 @@ impl Output {
         })?;
         log::info!("output: {device} {config:?}");
         Ok(Self { device, config })
+    }
+
+    /// The default output device, in `format`.
+    pub fn open_default_in(format: &DeviceFormat) -> Result<Self, Error> {
+        Self::open_in(None, format)
     }
 
     pub fn format(&self) -> DeviceFormat {
@@ -220,6 +251,20 @@ impl Output {
         stream.play().map_err(|e| Error::Output(e.to_string()))?;
         Ok(stream)
     }
+}
+
+fn named_device(wanted: &str) -> Result<(cpal::Device, cpal::SupportedStreamConfig), Error> {
+    let devices = cpal::default_host()
+        .output_devices()
+        .map_err(|e| Error::Output(e.to_string()))?;
+    let device = devices
+        .into_iter()
+        .find(|d| d.to_string() == wanted)
+        .ok_or_else(|| Error::Output(format!("no output device named {wanted}")))?;
+    let config = device
+        .default_output_config()
+        .map_err(|e| Error::Output(e.to_string()))?;
+    Ok((device, config))
 }
 
 fn default_device() -> Result<(cpal::Device, cpal::SupportedStreamConfig), Error> {

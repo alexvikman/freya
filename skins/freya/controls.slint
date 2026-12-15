@@ -1,0 +1,870 @@
+// Shared UI primitives: icons, buttons, sliders, toggles, menus, tabs, segmented controls, and form inputs.
+
+import { Player, App } from "@freya/v1.slint";
+import { Theme, Icons } from "theme.slint";
+
+/// A vector icon. Fills the given size; `stroked` draws outlines instead of filled shapes.
+export component Icon inherits Path {
+    in property <string> data;
+    in property <color> color: Theme.text;
+    in property <bool> stroked;
+
+    viewbox-width: 24;
+    viewbox-height: 24;
+    commands: data;
+    fill: stroked ? transparent : color;
+    stroke: stroked ? color : transparent;
+    stroke-width: stroked ? 1.8px : 0;
+}
+
+/// Text that opens something when clicked, underlined while the pointer is on it. Plain text
+/// while it is not `enabled`.
+export component LinkText inherits Text {
+    in property <bool> enabled: true;
+    /// Read by screen readers, for what a click does.
+    in property <string> label;
+    callback clicked;
+
+    overflow: elide;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.enabled ? root.label : root.text;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { root.clicked(); }
+    }
+    if root.enabled && touch.has-hover: Rectangle {
+        x: 0;
+        y: root.height - 2px;
+        width: min(root.width, root.preferred-width);
+        height: 1px;
+        background: root.color;
+    }
+}
+
+/// The box shown when the pointer rests on a control.
+component TooltipBox inherits Rectangle {
+    in property <string> text;
+
+    // In the dark, set apart by a lighter fill. Square, without a shadow: the popup is as
+    // large as the box, and rounded corners showed light in it.
+    background: Theme.dark ? #2d3137 : Theme.elevated;
+    border-width: Theme.dark ? 0 : 1px;
+    border-color: Theme.divider;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-top: 5px;
+        padding-bottom: 5px;
+
+        Text {
+            text: root.text;
+            font-size: 13px;
+            color: Theme.text;
+        }
+    }
+}
+
+/// A round icon button. It fills the height of its layout row and centers itself in it.
+export component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <bool> stroked;
+    /// Read by screen readers.
+    in property <string> label;
+    /// Shown when the pointer rests on the button, so icons need no guessing.
+    in property <string> tooltip: label;
+    in property <length> size: 40px;
+    /// The main action: filled with the accent color.
+    in property <bool> primary;
+    /// For on/off buttons: drawn in the accent color while on.
+    in property <bool> checkable;
+    in property <bool> checked;
+    /// Faint and without effect when false.
+    in property <bool> enabled: true;
+    /// A red dot at the top right, for something that needs looking at.
+    in property <bool> badge;
+    /// Whether the pointer is on it, for a row to keep it shown.
+    out property <bool> hovered: touch.has-hover;
+    callback clicked;
+
+    width: size;
+    min-height: size;
+    opacity: enabled ? 1 : 0.35;
+    accessible-role: button;
+    accessible-enabled: enabled;
+    accessible-label: label;
+    accessible-checkable: checkable;
+    accessible-checked: checked;
+    accessible-action-default => { root.clicked(); }
+
+    Rectangle {
+        width: root.size;
+        height: root.size;
+        border-radius: root.size / 2;
+        background: root.primary
+            ? (touch.pressed ? Theme.accent.darker(15%) : Theme.accent)
+            : !root.enabled ? transparent
+            : (touch.pressed ? Theme.pressed : (touch.has-hover ? Theme.hover : transparent));
+
+        Icon {
+            width: root.size * (root.primary ? 0.5 : 0.55);
+            height: self.width;
+            data: root.icon;
+            stroked: root.stroked;
+            color: root.primary ? Theme.on-accent : (root.checked ? Theme.accent-text : Theme.text);
+        }
+        if root.badge: Rectangle {
+            x: parent.width * 0.62;
+            y: parent.height * 0.16;
+            width: 8px;
+            height: 8px;
+            border-radius: 4px;
+            background: Theme.danger;
+        }
+
+        touch := TouchArea {
+            mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+            enabled: root.enabled;
+            clicked => { root.clicked(); }
+        }
+    }
+
+    Tooltip {
+        TooltipBox { text: root.tooltip; }
+    }
+}
+
+/// The speaker before the volume: a click mutes, another brings the volume back.
+export component MuteButton inherits Rectangle {
+    in property <length> icon-size: 20px;
+
+    width: root.icon-size + 8px;
+    accessible-role: button;
+    accessible-label: "Mute";
+    accessible-checkable: true;
+    accessible-checked: Player.muted;
+    accessible-action-default => { Player.toggle-mute(); }
+
+    Rectangle {
+        width: root.width;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: touch.pressed ? Theme.pressed : (touch.has-hover ? Theme.hover : transparent);
+
+        Icon {
+            width: root.icon-size;
+            height: root.icon-size;
+            data: Icons.speaker;
+            color: Theme.text-secondary;
+        }
+        Icon {
+            width: root.icon-size;
+            height: root.icon-size;
+            data: Player.muted ? Icons.muted : Icons.waves;
+            stroked: true;
+            color: Theme.text-secondary;
+        }
+
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { Player.toggle-mute(); }
+        }
+    }
+
+    Tooltip {
+        TooltipBox { text: Player.muted ? "Unmute (M)" : "Mute (M)"; }
+    }
+}
+
+/// A horizontal slider. Reports `changed` while dragging (or on release when not `live`); the
+/// shown value follows the mouse until the app updates `value`.
+export component Slider inherits Rectangle {
+    in property <float> value;
+    in property <bool> enabled: true;
+    in property <string> label;
+    in property <bool> live: true;
+    callback changed(float);
+
+    property <float> drag-value;
+    /// Released, not `live`: the value let go of is shown until the app's `value` reaches it,
+    /// rather than the old value for a moment.
+    property <bool> settling;
+    property <float> shown: touch.pressed || settling ? drag-value : value;
+
+    changed value => {
+        if (abs(root.value - root.drag-value) < 0.01) {
+            root.settling = false;
+        }
+    }
+    // In case the app never gets there, e.g. a seek that failed.
+    Timer {
+        interval: 1s;
+        running: root.settling;
+        triggered => { root.settling = false; }
+    }
+    property <length> knob: 14px;
+
+    height: 24px;
+    accessible-role: slider;
+    accessible-label: label;
+    accessible-value: round(value * 100) + "%";
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 1;
+
+    Rectangle {
+        y: (parent.height - 4px) / 2;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.track;
+
+        Rectangle {
+            x: 0;
+            width: parent.width * max(0, min(1, root.shown));
+            border-radius: 2px;
+            background: root.enabled ? Theme.accent : Theme.track;
+        }
+    }
+
+    Rectangle {
+        visible: root.enabled && (touch.has-hover || touch.pressed);
+        width: root.knob;
+        height: root.knob;
+        x: parent.width * max(0, min(1, root.shown)) - root.knob / 2;
+        border-radius: root.knob / 2;
+        background: Theme.accent;
+    }
+
+    function at(x: length) -> float {
+        max(0, min(1, x / self.width))
+    }
+
+    touch := TouchArea {
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        enabled: root.enabled;
+        pointer-event(event) => {
+            if (event.button != PointerEventButton.left) {
+                return;
+            }
+            if (event.kind == PointerEventKind.down) {
+                root.drag-value = root.at(self.mouse-x);
+                if (root.live) {
+                    root.changed(root.drag-value);
+                }
+            } else if (event.kind == PointerEventKind.up && !root.live) {
+                root.settling = true;
+                root.changed(root.drag-value);
+            }
+        }
+        moved => {
+            root.drag-value = root.at(self.mouse-x);
+            if (root.live) {
+                root.changed(root.drag-value);
+            }
+        }
+    }
+}
+
+export component MenuRow inherits Rectangle {
+    in property <string> text;
+    /// Shows a check mark, for choices.
+    in property <bool> checked;
+    /// Its keyboard shortcut, at the right: "Ctrl+N".
+    in property <string> shortcut;
+    /// Whether it opens a page in the browser, or a menu of its own: an arrow at the right.
+    in property <bool> external;
+    in property <bool> submenu;
+    /// Whether it does anything now: shown greyed otherwise, as menus show what does not apply.
+    in property <bool> enabled: true;
+    /// Whether it is hovered, for a menu of its own to open.
+    out property <bool> hovered: touch.has-hover;
+    callback activated;
+
+    height: 32px;
+    border-radius: 6px;
+    background: touch.has-hover && root.enabled ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.activated();
+        }
+    }
+
+    accessible-checkable: checked;
+    accessible-checked: checked;
+
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 10px;
+        spacing: 6px;
+
+        Rectangle {
+            width: 18px;
+
+            if root.checked: Icon {
+                width: 16px;
+                height: 16px;
+                data: Icons.check;
+                stroked: true;
+                color: Theme.text;
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            color: root.enabled ? Theme.text : Theme.text-secondary.with-alpha(0.6);
+            vertical-alignment: center;
+            // A long name, like a folder's, is cut short inside the menu.
+            overflow: elide;
+        }
+        if root.shortcut != "": Text {
+            text: root.shortcut;
+            font-size: 13px;
+            color: Theme.text-secondary;
+            vertical-alignment: center;
+        }
+        if root.external || root.submenu: VerticalLayout {
+            alignment: center;
+
+            Icon {
+                width: 14px;
+                height: 14px;
+                data: root.external ? Icons.external : Icons.chevron;
+                stroked: true;
+                color: Theme.text-secondary;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        enabled: root.enabled;
+        clicked => { root.activated(); }
+    }
+}
+
+/// A rounded text button.
+export component TextButton inherits Rectangle {
+    in property <string> text;
+    /// The button that does what the form is for.
+    in property <bool> primary;
+    /// A destructive action (remove, clear, disconnect).
+    in property <bool> danger;
+    callback clicked;
+
+    height: 30px;
+    width: label.preferred-width + 24px;
+    border-radius: 6px;
+    border-width: primary ? 0 : 1px;
+    border-color: danger ? Theme.danger : Theme.divider;
+    background: primary ? (touch.pressed ? Theme.accent.darker(20%) : Theme.accent)
+        : danger ? (touch.pressed ? Theme.danger.with-alpha(0.24) : (touch.has-hover ? Theme.danger.with-alpha(0.14) : transparent))
+        : touch.pressed ? Theme.pressed : (touch.has-hover ? Theme.hover : transparent);
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { root.clicked(); }
+
+    label := Text {
+        text: root.text;
+        font-size: 14px;
+        font-weight: root.primary || root.danger ? 600 : 400;
+        color: root.primary ? Theme.on-accent : root.danger ? Theme.danger : Theme.text;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// One thing Freya is doing, in the activity menu: what, where, and a dot while it goes on.
+export component ActivityRow inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> detail;
+    in property <bool> busy;
+    /// What `App.cancel-activity` stops it by; empty when it cannot be stopped.
+    in property <string> cancel;
+
+    padding-left: 12px;
+    padding-right: 12px;
+    padding-top: 4px;
+    padding-bottom: 8px;
+    spacing: 10px;
+    accessible-role: AccessibleRole.text;
+    accessible-label: detail == "" ? text : text + ", " + detail;
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        min-width: 0;
+        spacing: 2px;
+
+        Text {
+            text: root.text;
+            font-size: 14px;
+            color: Theme.text;
+            overflow: elide;
+        }
+        if root.detail != "": Text {
+            text: root.detail;
+            font-size: 13px;
+            color: Theme.text-secondary;
+            overflow: elide;
+        }
+    }
+    if root.busy && root.cancel == "": VerticalLayout {
+        alignment: center;
+
+        Rectangle {
+            width: 7px;
+            height: 7px;
+            border-radius: 3.5px;
+            background: Theme.accent;
+        }
+    }
+    if root.cancel != "": VerticalLayout {
+        alignment: center;
+
+        TextButton {
+            text: "Cancel";
+            clicked => { App.cancel-activity(root.cancel); }
+        }
+    }
+}
+
+/// An on/off switch.
+export component Toggle inherits Rectangle {
+    in property <bool> checked;
+    in property <string> label;
+    callback toggled;
+
+    width: 40px;
+    height: 22px;
+    border-radius: 11px;
+    background: checked ? Theme.accent : Theme.track;
+    accessible-role: switch;
+    accessible-label: label;
+    accessible-checkable: true;
+    accessible-checked: checked;
+    accessible-action-default => { root.toggled(); }
+
+    Rectangle {
+        x: root.checked ? parent.width - self.width - 3px : 3px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: root.checked ? Theme.on-accent : Theme.elevated;
+
+        animate x { duration: 120ms; }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+}
+
+/// The surface of pop-up menus.
+/// A heading over a group of menu items, like "Sort by".
+export component MenuHeading inherits HorizontalLayout {
+    in property <string> text;
+
+    padding-left: 12px;
+    height: 28px;
+
+    Text {
+        text: root.text;
+        font-size: 13px;
+        font-weight: 600;
+        color: Theme.text-secondary;
+        vertical-alignment: center;
+    }
+}
+
+export component MenuSurface inherits Rectangle {
+    background: Theme.elevated;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Theme.divider;
+    drop-shadow-blur: 16px;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-color: #00000040;
+
+    // Takes the clicks on it, so they do not reach what is behind: a dialog's dimmed window
+    // closes it.
+    TouchArea { }
+}
+
+export component MenuDivider inherits Rectangle {
+    height: 9px;
+
+    Rectangle {
+        height: 1px;
+        background: Theme.divider;
+    }
+}
+
+/// One of the kinds of match a search shows, as a chip above them.
+export component FilterChip inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked;
+
+    height: 32px;
+    width: label.preferred-width + 28px;
+    border-radius: 16px;
+    background: root.selected ? Theme.text : touch.has-hover ? Theme.pressed : Theme.hover;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
+
+    label := Text {
+        text: root.text;
+        font-size: 14px;
+        font-weight: 600;
+        color: root.selected ? Theme.background : Theme.text;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// A dialog's keyboard, so Esc closes it at once: taken when the dialog is shown, and again
+/// just after, from what was clicked to open it.
+export component DialogFocus inherits FocusScope {
+    init => { self.focus(); }
+
+    Timer {
+        interval: 50ms;
+        running: true;
+        triggered => {
+            self.running = false;
+            root.focus();
+        }
+    }
+
+    @children
+}
+
+/// A text field with a label above it, as in forms.
+export component FormField inherits VerticalLayout {
+    in property <string> label;
+    in property <string> placeholder;
+    /// Shown as dots.
+    in property <bool> password;
+    /// Under the field, in small print.
+    in property <string> hint;
+    in-out property <string> text;
+    callback accepted();
+
+    public function focus-field() {
+        input.focus();
+    }
+
+    spacing: 4px;
+
+    if root.label != "": Text {
+        text: root.label;
+        font-size: 14px;
+        color: Theme.text-secondary;
+    }
+    Rectangle {
+        height: 34px;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: input.has-focus ? Theme.accent : Theme.divider;
+        background: Theme.background;
+
+        if root.text == "": Text {
+            x: 10px;
+            width: parent.width - 20px;
+            text: root.placeholder;
+            color: Theme.text-secondary;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        input := TextInput {
+            x: 10px;
+            width: parent.width - 20px;
+            text <=> root.text;
+            input-type: root.password ? InputType.password : InputType.text;
+            single-line: true;
+            color: Theme.text;
+            selection-background-color: Theme.selection;
+            selection-foreground-color: Theme.text;
+            vertical-alignment: center;
+            accessible-role: text-input;
+            accessible-label: root.label;
+            accepted => { root.accepted(); }
+        }
+    }
+    if root.hint != "": Text {
+        text: root.hint;
+        font-size: 13px;
+        color: Theme.text-secondary;
+        wrap: word-wrap;
+    }
+}
+
+/// One of a page's tabs, in a row under its title; the chosen one is underlined in the accent
+/// color. As wide as its bold text always, so choosing a tab moves none of the others.
+export component PageTab inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked;
+
+    width: bold.preferred-width;
+    height: 34px;
+    accessible-role: tab;
+    accessible-label: text;
+    accessible-item-selected: selected;
+    accessible-action-default => { root.clicked(); }
+
+    bold := Text {
+        visible: false;
+        text: root.text;
+        font-size: 15px;
+        font-weight: 600;
+    }
+    Text {
+        x: (parent.width - self.preferred-width) / 2;
+        y: 4px;
+        width: self.preferred-width;
+        text: root.text;
+        font-size: 15px;
+        font-weight: root.selected ? 600 : 400;
+        color: root.selected || touch.has-hover ? Theme.text : Theme.text-secondary;
+    }
+    Rectangle {
+        y: parent.height - self.height;
+        height: 2px;
+        border-radius: 1px;
+        background: root.selected ? Theme.accent : transparent;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// Small left/right stepper button for horizontal chip rows and station shelves.
+export component StepButton inherits Rectangle {
+    in property <bool> forward;
+    in property <bool> enabled: true;
+    in property <string> label;
+    callback clicked;
+
+    width: 28px;
+    height: 28px;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: Theme.divider;
+    background: !root.enabled ? transparent : touch.has-hover ? Theme.hover : Theme.elevated;
+    opacity: root.enabled ? 1.0 : 0.35;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+
+    Icon {
+        width: 14px;
+        height: 14px;
+        data: root.forward ? Icons.chevron : Icons.back;
+        stroked: true;
+        color: Theme.text;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// One page of a dialog with pages, in its list at the side.
+export component FormTab inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> selected;
+    callback clicked;
+
+    height: 38px;
+    border-radius: 6px;
+    background: selected ? Theme.hover : (touch.has-hover ? Theme.hover.transparentize(50%) : transparent);
+    accessible-role: tab;
+    accessible-label: text;
+    accessible-item-selected: selected;
+    accessible-action-default => { root.clicked(); }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        spacing: 10px;
+
+        Icon {
+            width: 18px;
+            height: 18px;
+            y: (parent.height - self.height) / 2;
+            data: root.icon;
+            stroked: true;
+            color: root.selected ? Theme.accent-text : Theme.text-secondary;
+        }
+        Text {
+            text: root.text;
+            font-size: 15px;
+            font-weight: root.selected ? 600 : 400;
+            color: root.selected ? Theme.accent-text : Theme.text;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// One of a few choices, like the visualization's modes.
+export component ChoiceButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked;
+
+    height: 30px;
+    width: label.preferred-width + 24px;
+    border-radius: 6px;
+    background: selected ? Theme.selection : (touch.has-hover ? Theme.hover : transparent);
+    accessible-role: button;
+    accessible-label: text;
+    accessible-checkable: true;
+    accessible-checked: selected;
+    accessible-action-default => { root.clicked(); }
+
+    label := Text {
+        text: root.text;
+        font-size: 14px;
+        font-weight: root.selected ? 600 : 400;
+        color: Theme.text;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// Empty room in the window's top bar, when the skin draws into the title bar: pressing it
+/// moves the window, and a double click zooms it, as on a title bar.
+export component TitleBarArea inherits TouchArea {
+    pointer-event(event) => {
+        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left && (App.window-buttons-width > 0 || App.window-controls)) {
+            App.drag-window();
+        }
+    }
+}
+
+/// The dimmed window behind a dialog. Its top, where the toolbar is, still moves the window,
+/// as a title bar would.
+export component DialogScrim inherits Rectangle {
+    /// A click on it, beside the dialog: as Cancel.
+    callback dismissed();
+
+    background: #00000059;
+
+    TouchArea {
+        clicked => { root.dismissed(); }
+    }
+    TitleBarArea {
+        y: 0;
+        height: App.title-bar-height;
+    }
+}
+
+/// A segmented control track grouping `SegmentButton` choices into one cohesive control.
+export component SegmentedTrack inherits Rectangle {
+    height: 34px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Theme.divider;
+    background: Theme.dark ? #121417 : #e8ecf1;
+
+    HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+
+        @children
+    }
+}
+
+/// One option inside a `SegmentedTrack`.
+export component SegmentButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked;
+
+    height: 28px;
+    width: label.preferred-width + 20px;
+    border-radius: 6px;
+    border-width: root.selected ? 1px : 0;
+    border-color: Theme.dark ? #3a404a : #d4d9e0;
+    background: root.selected ? (Theme.dark ? #2a2f37 : #ffffff)
+        : (touch.has-hover ? Theme.hover : transparent);
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
+
+    label := Text {
+        text: root.text;
+        font-size: 13px;
+        font-weight: root.selected ? 600 : 500;
+        color: root.selected || touch.has-hover ? Theme.text : Theme.text-secondary;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// A destructive action button with inline two-step confirmation so nothing destructive fires on
+/// a single accidental click.
+export component ConfirmButton inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> confirm-text: "Confirm";
+    callback confirmed;
+
+    property <bool> asking: false;
+
+    spacing: 6px;
+
+    if !root.asking: TextButton {
+        text: root.text;
+        clicked => { root.asking = true; }
+    }
+    if root.asking: TextButton {
+        text: "Cancel";
+        clicked => { root.asking = false; }
+    }
+    if root.asking: TextButton {
+        text: root.confirm-text;
+        danger: true;
+        clicked => {
+            root.asking = false;
+            root.confirmed();
+        }
+    }
+}

@@ -1,0 +1,664 @@
+// Saved playlists view and playlist name/delete forms.
+
+import { Playlists, Library, App, PlaylistPage, PlaylistEntryRow } from "@freya/v1.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Icons } from "theme.slint";
+import { Icon, IconButton, MenuRow, TextButton, MenuHeading, MenuSurface, FormField } from "controls.slint";
+import { RowMenuBody } from "queue.slint";
+
+/// Asks for a playlist's name: for a new playlist, for keeping Up Next, or for a new name.
+export component PlaylistNameForm inherits MenuSurface {
+    in property <string> title;
+    /// The button that saves, like "Create".
+    in property <string> action;
+    /// The name the field starts with.
+    in property <string> initial;
+    /// Calls the `Playlists` callback that uses the name.
+    callback submit(string);
+    /// The name was taken.
+    callback saved();
+    callback cancelled();
+
+    function save() {
+        root.submit(name.text);
+        // Freya answers at once: an error stays in Playlists.error and the form stays open.
+        if (Playlists.error == "") {
+            root.saved();
+        }
+    }
+
+    init => {
+        name.text = root.initial;
+        name.focus-field();
+    }
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+
+        Text {
+            text: root.title;
+            font-size: 16px;
+            font-weight: 600;
+            color: Theme.text;
+        }
+        name := FormField {
+            label: "Name";
+            accepted => { root.save(); }
+        }
+        if Playlists.error != "": Text {
+            text: Playlists.error;
+            font-size: 14px;
+            color: Theme.danger;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+
+            TextButton {
+                text: "Cancel";
+                clicked => { root.cancelled(); }
+            }
+            TextButton {
+                text: root.action;
+                clicked => { root.save(); }
+            }
+        }
+    }
+}
+
+/// Asks before deleting the playlist shown.
+export component DeletePlaylistForm inherits MenuSurface {
+    callback deleted();
+    callback cancelled();
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+
+        Text {
+            text: "Delete " + (Playlists.shown >= 0 ? Playlists.playlists[Playlists.shown].name : "the playlist") + "?";
+            font-size: 16px;
+            font-weight: 600;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+        Text {
+            text: "The playlist and its file are removed. The music stays.";
+            font-size: 14px;
+            color: Theme.text-secondary;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+
+            TextButton {
+                text: "Cancel";
+                clicked => { root.cancelled(); }
+            }
+            TextButton {
+                text: "Delete";
+                clicked => {
+                    Playlists.delete();
+                    root.deleted();
+                }
+            }
+        }
+    }
+}
+
+/// The tracks of the playlist shown; a double-click plays from one.
+/// The top of a playlist's own page: its wide picture, or its picture beside its name; its
+/// description and length; play, shuffle and the rest; and the heading of its tracks.
+component PlaylistPageHead inherits Rectangle {
+    in property <PlaylistPage> page;
+    /// Change its name, description and pictures.
+    callback edit();
+
+    /// Its content's inset from its sides; its color goes to them.
+    in property <length> pad: 24px;
+    property <image> picture: root.page.picture == "" ? @image-url("") : Library.cover(root.page.picture, Library.covers-ready);
+
+    accessible-role: groupbox;
+    accessible-label: root.page.name;
+
+
+    VerticalLayout {
+        Rectangle {
+            height: 340px;
+            background: root.page.color;
+            clip: true;
+
+            // In two parts: a gradient's stop between its ends draws a line in Slint's
+            // software renderer.
+            Rectangle {
+                y: 0;
+                height: parent.height * 0.55;
+                background: @linear-gradient(180deg, root.page.color.brighter(30%) 0%, root.page.color 100%);
+            }
+            Rectangle {
+                y: parent.height * 0.55;
+                height: parent.height * 0.45;
+                background: @linear-gradient(180deg, root.page.color 0%, root.page.color.darker(15%) 100%);
+            }
+
+            if root.page.banner.width > 0: Image {
+                property <float> aspect: root.page.banner.width / max(1, root.page.banner.height);
+
+                width: max(parent.width, parent.height * self.aspect);
+                height: self.width / self.aspect;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) * 0.15;
+                source: root.page.banner;
+                image-rendering: smooth;
+            }
+            Rectangle {
+                background: @linear-gradient(180deg, #00000000 35%, root.page.color.with-alpha(0.85) 100%);
+            }
+            HorizontalLayout {
+                padding: root.pad;
+                spacing: 24px;
+
+                // Its picture, or its tracks' covers, beside its name.
+                if !root.page.has-banner: VerticalLayout {
+                    alignment: end;
+
+                    Rectangle {
+                        width: 232px;
+                        height: 232px;
+                        background: root.picture.width > 0 ? transparent : #ffffff1a;
+                        drop-shadow-blur: 24px;
+                        drop-shadow-color: #00000066;
+
+                        if root.picture.width > 0: Image {
+                            width: parent.width;
+                            height: parent.height;
+                            source: root.picture;
+                            image-fit: cover;
+                            image-rendering: smooth;
+                        }
+                        if root.picture.width == 0: Icon {
+                            width: 64px;
+                            height: 64px;
+                            data: Icons.playlist;
+                            stroked: true;
+                            color: #ffffffb3;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0;
+                    alignment: end;
+                    spacing: 8px;
+
+                    Text {
+                        text: "Playlist";
+                        font-size: 14px;
+                        font-weight: 600;
+                        color: #ffffff;
+                    }
+                    Text {
+                        text: root.page.name;
+                        font-size: root.page.name.character-count <= 14 ? 84px
+                            : root.page.name.character-count <= 24 ? 60px
+                            : 42px;
+                        font-weight: 900;
+                        color: #ffffff;
+                        overflow: elide;
+                    }
+                    if root.page.description != "": Text {
+                        text: root.page.description;
+                        font-size: 16px;
+                        color: #ffffffd9;
+                        wrap: word-wrap;
+                        overflow: elide;
+                        max-height: 44px;
+                    }
+                    Text {
+                        text: root.page.summary;
+                        font-size: 15px;
+                        color: #ffffffd9;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+        // Play, shuffle, add and change it; and how its tracks are ordered.
+        Rectangle {
+            height: 88px;
+            background: transparent;
+
+            HorizontalLayout {
+                padding-left: root.pad;
+                padding-right: root.pad;
+                spacing: 12px;
+
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.play;
+                    primary: true;
+                    size: 56px;
+                    label: "Play " + root.page.name;
+                    tooltip: "Play";
+                    clicked => { Playlists.play(0); }
+                }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.shuffle;
+                    stroked: true;
+                    size: 44px;
+                    label: "Shuffle " + root.page.name;
+                    tooltip: "Shuffle";
+                    clicked => { Playlists.shuffle(); }
+                }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.plus;
+                    stroked: true;
+                    size: 44px;
+                    label: "Add " + root.page.name + " to Up Next";
+                    tooltip: "Add to Up Next";
+                    clicked => { Playlists.enqueue(); }
+                }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.heart;
+                    stroked: !root.page.favorite;
+                    checked: root.page.favorite;
+                    size: 44px;
+                    label: root.page.favorite ? "Remove " + root.page.name + " from Favorites" : "Add " + root.page.name + " to Favorites";
+                    tooltip: root.page.favorite ? "Remove from Favorites" : "Add to Favorites";
+                    clicked => { Playlists.toggle-favorite(); }
+                }
+                IconButton {
+                    y: (parent.height - self.height) / 2;
+                    icon: Icons.pencil;
+                    stroked: true;
+                    size: 44px;
+                    label: "Edit " + root.page.name;
+                    tooltip: "Edit";
+                    clicked => { root.edit(); }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+                sort := HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+
+                    Text {
+                        text: root.page.sort == "title" ? "Title"
+                            : root.page.sort == "artist" ? "Artist"
+                            : root.page.sort == "album" ? "Album"
+                            : root.page.sort == "added" ? "Date added"
+                            : root.page.sort == "duration" ? "Duration"
+                            : "Custom order";
+                        font-size: 15px;
+                        color: sort-touch.has-hover ? Theme.text : Theme.text-secondary;
+                        vertical-alignment: center;
+                    }
+                    Icon {
+                        y: (parent.height - self.height) / 2;
+                        width: 18px;
+                        height: 18px;
+                        data: Icons.list;
+                        stroked: true;
+                        color: sort-touch.has-hover ? Theme.text : Theme.text-secondary;
+                    }
+                    sort-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { sort-menu.show(); }
+                    }
+                }
+            }
+            sort-menu := PopupWindow {
+                x: parent.width - root.pad - 200px;
+                y: parent.height - 16px;
+                width: 200px;
+
+                MenuSurface {
+                    VerticalLayout {
+                        padding: 6px;
+
+                        MenuHeading { text: "Sort by"; }
+                        for choice in [
+                            { name: "custom", text: "Custom order" },
+                            { name: "title", text: "Title" },
+                            { name: "artist", text: "Artist" },
+                            { name: "album", text: "Album" },
+                            { name: "added", text: "Date added" },
+                            { name: "duration", text: "Duration" },
+                        ]: MenuRow {
+                            text: (root.page.sort == choice.name ? "✓ " : "") + choice.text;
+                            activated => { Playlists.set-sort(choice.name); }
+                        }
+                    }
+                }
+            }
+        }
+        // The tracks' heading.
+        HorizontalLayout {
+            height: 36px;
+            padding-left: root.pad;
+            padding-right: root.pad;
+            spacing: 16px;
+
+            Text {
+                width: 32px;
+                text: "#";
+                font-size: 14px;
+                color: Theme.text-secondary;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+            Text {
+                horizontal-stretch: 2;
+                text: "Title";
+                font-size: 14px;
+                color: Theme.text-secondary;
+                vertical-alignment: center;
+            }
+            Text {
+                horizontal-stretch: 1.4;
+                text: "Album";
+                font-size: 14px;
+                color: Theme.text-secondary;
+                vertical-alignment: center;
+            }
+            Text {
+                width: 120px;
+                text: "Date added";
+                font-size: 14px;
+                color: Theme.text-secondary;
+                vertical-alignment: center;
+            }
+            HorizontalLayout {
+                width: 88px;
+                alignment: end;
+                padding-right: 36px;
+
+                Icon {
+                    y: (parent.height - self.height) / 2;
+                    width: 16px;
+                    height: 16px;
+                    data: Icons.clock;
+                    stroked: true;
+                    color: Theme.text-secondary;
+                }
+            }
+        }
+        Rectangle {
+            height: 1px;
+            x: root.pad;
+            width: parent.width - 2 * root.pad;
+            background: Theme.divider;
+        }
+    }
+}
+
+/// A track of a playlist on its page: its cover, title and artist, album, when it was added,
+/// and how long it is. Double-clicked, the playlist plays from it.
+component PlaylistEntryView inherits Rectangle {
+    in property <PlaylistEntryRow> entry;
+    in property <int> index;
+    /// Its menu, at this point in the window: a right-click's, or its menu button's.
+    callback context-menu(length, length);
+
+    background: touch.has-hover ? Theme.hover : transparent;
+    accessible-role: list-item;
+    accessible-label: entry.title + (entry.artist == "" ? "" : ", " + entry.artist) + (entry.duration == "" ? "" : ", " + entry.duration);
+    accessible-action-default => { Playlists.play(root.index); }
+
+    touch := TouchArea {
+        double-clicked => { Playlists.play(root.index); }
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
+                root.context-menu(root.absolute-position.x + self.mouse-x, root.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 24px;
+        padding-right: 24px;
+        spacing: 16px;
+
+        Text {
+            width: 32px;
+            text: root.entry.number;
+            font-size: 15px;
+            color: Theme.text-secondary;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+        HorizontalLayout {
+            horizontal-stretch: 2;
+            min-width: 0;
+            spacing: 12px;
+
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                width: 40px;
+                height: 40px;
+                background: Theme.track;
+
+                if root.entry.cover != "": Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: Library.cover(root.entry.cover, Library.covers-ready);
+                    image-fit: cover;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                min-width: 0;
+                spacing: 2px;
+
+                Text {
+                    text: root.entry.title;
+                    font-size: 15px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    overflow: elide;
+                }
+                if root.entry.artist != "": Text {
+                    text: root.entry.artist;
+                    font-size: 14px;
+                    color: Theme.text-secondary;
+                    overflow: elide;
+                }
+            }
+        }
+        Text {
+            horizontal-stretch: 1.4;
+            min-width: 0;
+            text: root.entry.album;
+            font-size: 14px;
+            color: Theme.text-secondary;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            width: 120px;
+            text: root.entry.added;
+            font-size: 14px;
+            color: Theme.text-secondary;
+            vertical-alignment: center;
+        }
+        HorizontalLayout {
+            width: 88px;
+            spacing: 8px;
+            alignment: end;
+
+            Text {
+                text: root.entry.duration;
+                font-size: 14px;
+                color: Theme.text-secondary;
+                vertical-alignment: center;
+            }
+            // Its menu, under the pointer: the same as a right-click's.
+            IconButton {
+                y: (parent.height - self.height) / 2;
+                opacity: touch.has-hover || self.hovered ? 1 : 0;
+                icon: Icons.more;
+                size: 30px;
+                label: "More for " + root.entry.title;
+                tooltip: "More";
+                clicked => {
+                    root.context-menu(self.absolute-position.x + self.width, self.absolute-position.y + self.height);
+                }
+            }
+        }
+    }
+}
+
+/// A playlist's own page: its top, then its tracks, scrolling together.
+export component PlaylistView inherits Rectangle {
+    /// Change the playlist's name, description and pictures.
+    callback edit();
+
+    property <int> restores: App.restores;
+    property <length> head-height: 340px + 88px + 37px;
+    property <length> row-height: 56px;
+    // The track a menu is open for, and where.
+    property <int> menu-row;
+    property <length> menu-x;
+    property <length> menu-y;
+    /// Whether a row's menu opens to the left of where it was asked for: no room to the right
+    /// for it and the playlists beside it.
+    property <bool> menu-left: root.menu-x + 504px > root.width;
+    init => { root.restore-scroll(); }
+    changed restores => { root.restore-scroll(); }
+
+    // Back and forward: how far down it is scrolled, and scrolling it back there.
+    function restore-scroll() {
+        if (App.restore-view == "playlist") {
+            tracks.content-y = -App.restore-scroll;
+            root.restore-tries = 0;
+            restore-again.running = true;
+        }
+        App.scroll = -tracks.content-y;
+    }
+
+    // Scrolled back again until it stays: until the page is laid out with its entries, where
+    // it was would be beyond its end.
+    property <int> restore-tries;
+    restore-again := Timer {
+        interval: 30ms;
+        running: false;
+        triggered => {
+            root.restore-tries += 1;
+            if (App.restore-view != "playlist" || root.restore-tries > 20
+                    || tracks.content-y == -App.restore-scroll) {
+                self.running = false;
+                return;
+            }
+            tracks.content-y = -App.restore-scroll;
+        }
+    }
+
+    // The page's color fading out from under its heading, behind its buttons and first
+    // rows, scrolling with them.
+    Rectangle {
+        x: tracks.x;
+        y: tracks.y;
+        width: tracks.width;
+        height: tracks.height;
+        clip: true;
+
+        // In two parts, as a gradient's stop between its ends draws a line.
+        Rectangle {
+            y: tracks.content-y + 340px;
+            height: 144px;
+            background: @linear-gradient(180deg, Playlists.page.color.darker(35%) 0%, Playlists.page.color.darker(35%).with-alpha(0.55) 100%);
+        }
+        Rectangle {
+            y: tracks.content-y + 340px + 144px;
+            height: 176px;
+            background: @linear-gradient(180deg, Playlists.page.color.darker(35%).with-alpha(0.55) 0%, Playlists.page.color.darker(35%).with-alpha(0) 100%);
+        }
+    }
+
+    // Placed exactly, as the library's pages are (see `grid`).
+    tracks := ScrollView {
+        content-width: self.visible-width;
+        content-height: root.head-height + Playlists.entries.length * root.row-height + 40px;
+        changed content-y => { App.scroll = -self.content-y; }
+
+        // Last, as much room under the tracks as the page has over its heading.
+        for index in Playlists.entries.length + 2: entry-cell := Rectangle {
+            // Only the rows near those shown are made, as a long list's would be too many.
+            property <bool> near: self.y + self.height > -tracks.content-y - tracks.visible-height
+                && self.y < -tracks.content-y + 2 * tracks.visible-height;
+
+            x: 0;
+            width: tracks.visible-width;
+            y: index == 0 ? 0 : root.head-height + (index - 1) * root.row-height;
+            height: index == 0 ? root.head-height
+                : index > Playlists.entries.length ? 40px : root.row-height;
+
+            if index == 0: PlaylistPageHead {
+                page: Playlists.page;
+                edit => { root.edit(); }
+            }
+            if entry-cell.near && index > 0 && index <= Playlists.entries.length: PlaylistEntryView {
+                entry: Playlists.entries[index - 1];
+                index: index - 1;
+                context-menu(x, y) => {
+                    root.menu-row = index - 1;
+                    root.menu-x = x - root.absolute-position.x;
+                    root.menu-y = y - root.absolute-position.y;
+                    entry-menu.show();
+                }
+            }
+        }
+    }
+
+    entry-menu := PopupWindow {
+        // To the left of where it was opened when there is no room to the right; as large as
+        // its menu and the playlists beside it, so the pointer reaches them.
+        x: root.menu-left ? root.menu-x - entry-menu-body.width : root.menu-x;
+        y: min(root.menu-y, root.height - entry-menu-body.height - 8px);
+        width: entry-menu-body.width;
+        height: entry-menu-body.height;
+        // Open while the playlists beside it are pointed at; each item closes it.
+        close-policy: close-on-click-outside;
+
+        entry-menu-body := RowMenuBody {
+            playlists-left: root.menu-left;
+            remove-text: "Remove from this playlist";
+            play => { Playlists.play(root.menu-row); }
+            enqueue => { Playlists.enqueue-entry(root.menu-row); }
+            add-to(i) => { Playlists.add-entry(i, root.menu-row); }
+            remove => { Playlists.remove(root.menu-row); }
+            done => { entry-menu.close(); }
+        }
+    }
+
+    if Playlists.entries.length == 0: VerticalLayout {
+        y: root.head-height;
+        height: root.height - root.head-height;
+        alignment: center;
+        padding-left: 32px;
+        padding-right: 32px;
+        spacing: 6px;
+
+        Text {
+            text: "This playlist is empty";
+            font-size: 16px;
+            font-weight: 600;
+            color: Theme.text;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: "Right-click tracks or albums in the library, or tracks in Up Next, to add them here.";
+            font-size: 15px;
+            color: Theme.text-secondary;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+}

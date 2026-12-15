@@ -203,28 +203,73 @@ pub fn fill(ui: &ComponentInstance) {
     set("Library", "status", text("10,412 tracks · 682 albums"));
 
     // Radio stations, one of them playing.
-    let station = |name: &str, address: &str, playing: bool| {
+    let station = |name: &str,
+                   address: &str,
+                   detail: &str,
+                   quality: &str,
+                   logo: Option<slint::Image>,
+                   playing: bool| {
         Value::Struct(Struct::from_iter([
             ("name".to_owned(), text(name)),
             ("address".to_owned(), text(address)),
+            ("url".to_owned(), text(&format!("https://{address}"))),
+            ("detail".to_owned(), text(detail)),
+            ("quality".to_owned(), text(quality)),
+            ("logo".to_owned(), Value::Image(logo.unwrap_or_default())),
             ("playing".to_owned(), Value::Bool(playing)),
         ]))
     };
     let stations = vec![
-        station("SomaFM: Groove Salad", "somafm.com/groovesalad.pls", true),
-        station("SomaFM: Drone Zone", "somafm.com/dronezone.pls", false),
         station(
-            "Radio Paradise",
-            "www.radioparadise.com/m3u/mp3-128.m3u",
+            "SomaFM: Groove Salad",
+            "somafm.com/groovesalad.pls",
+            "Chillout · Ambient · Electronic · United States",
+            "256 kbps",
+            None,
+            true,
+        ),
+        station(
+            "Radio Paradise (FLAC)",
+            "stream.radioparadise.com/flac",
+            "Eclectic · Rock · United States · English",
+            "Lossless",
+            None,
             false,
         ),
-        station("FIP", "icecast.radiofrance.fr/fip-midfi.mp3", false),
-        station("KEXP", "kexp.streamguys1.com/kexp160.aac", false),
+        station(
+            "Sveriges Radio P2 (FLAC)",
+            "sverigesradio.se/p2-flac",
+            "Classical · Jazz · Public · Sweden",
+            "Hi-Res",
+            None,
+            false,
+        ),
+        station(
+            "FIP",
+            "icecast.radiofrance.fr/fip-midfi.mp3",
+            "Eclectic · Jazz · Public · France",
+            "192 kbps",
+            Some(sample_logo(120, 120)),
+            false,
+        ),
+        station(
+            "KEXP",
+            "kexp.streamguys1.com/kexp160.aac",
+            "",
+            "",
+            None,
+            false,
+        ),
     ];
     set(
         "Radio",
         "stations",
         Value::Model(ModelRc::new(VecModel::from(stations))),
+    );
+    set(
+        "App",
+        "audio-devices",
+        strings(&["MacBook Pro Speakers", "External DAC (USB)", "AirPods Pro"]),
     );
 
     // Playlists in the navigation; the second one is shown.

@@ -1,0 +1,1228 @@
+// Settings view: Appearance, Audio, Streaming, Visualizer, Library, Server, and Account tabs.
+
+import { Visualizer, Library, App, LastFm, Server } from "@freya/v1.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Page, Theme, Icons } from "theme.slint";
+import { Icon, MenuRow, TextButton, Toggle, MenuHeading, MenuSurface, MenuDivider, FormField, PageTab, SegmentedTrack, SegmentButton, ConfirmButton } from "controls.slint";
+
+/// A group of settings inside a rounded card under a crisp heading.
+export component SettingsSection inherits VerticalLayout {
+    in property <string> title;
+
+    spacing: 8px;
+
+    if root.title != "": Text {
+        text: root.title;
+        font-size: 14px;
+        font-weight: 700;
+        color: Theme.text;
+    }
+    Rectangle {
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: Theme.divider;
+        background: Theme.surface-subtle;
+
+        VerticalLayout {
+            padding-left: 18px;
+            padding-right: 18px;
+            padding-top: 2px;
+            padding-bottom: 2px;
+
+            @children
+        }
+    }
+}
+
+/// One setting: primary label and concise explanation on the left, its control on the right.
+export component SettingsRow inherits VerticalLayout {
+    in property <string> label;
+    in property <string> detail;
+    /// Draw a hairline divider above this row (used for every row after the first in a section).
+    in property <bool> divided: false;
+
+    if root.divided: Rectangle {
+        height: 1px;
+        background: Theme.divider;
+    }
+    HorizontalLayout {
+        min-height: 52px;
+        spacing: 24px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 160px;
+            padding-top: 12px;
+            padding-bottom: 12px;
+            alignment: center;
+            spacing: 3px;
+
+            if root.label != "": Text {
+                text: root.label;
+                font-size: 14px;
+                font-weight: 500;
+                color: Theme.text;
+                wrap: word-wrap;
+            }
+            if root.detail != "": Text {
+                text: root.detail;
+                font-size: 13px;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            padding-top: 10px;
+            padding-bottom: 10px;
+
+            @children
+        }
+    }
+}
+
+/// Dropdown selector for the computer's audio output device.
+component AudioDevicePicker inherits Rectangle {
+    height: 32px;
+    width: 240px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.divider;
+    background: touch.has-hover ? Theme.hover : (Theme.dark ? #23272c : #ffffff);
+    accessible-role: button;
+    accessible-label: "Audio output device: " + (App.audio-device == "" ? "System default" : App.audio-device);
+    accessible-action-default => {
+        App.refresh-audio-devices();
+        device-popup.show();
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 8px;
+
+        label := Text {
+            horizontal-stretch: 1;
+            text: App.audio-device == "" ? "System default" : App.audio-device;
+            font-size: 13px;
+            font-weight: 500;
+            color: Theme.text;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+
+            Icon {
+                width: 14px;
+                height: 14px;
+                data: Icons.chevron-down;
+                stroked: true;
+                color: Theme.text-secondary;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            App.refresh-audio-devices();
+            device-popup.show();
+        }
+    }
+
+    device-popup := PopupWindow {
+        x: root.width - self.width;
+        y: root.height + 4px;
+        width: 280px;
+        close-policy: close-on-click-outside;
+
+        MenuSurface {
+            VerticalLayout {
+                padding: 6px;
+
+                MenuHeading { text: "Output device"; }
+                MenuRow {
+                    text: "System default";
+                    checked: App.audio-device == "";
+                    activated => {
+                        App.set-audio-device("");
+                        device-popup.close();
+                    }
+                }
+                if App.audio-devices.length > 0: MenuDivider { }
+                for device in App.audio-devices: MenuRow {
+                    text: device;
+                    checked: App.audio-device == device;
+                    activated => {
+                        App.set-audio-device(device);
+                        device-popup.close();
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A link to one of Freya's pages, opened in the browser.
+export component LinkRow inherits Rectangle {
+    in property <string> icon;
+    in property <string> text;
+    callback clicked;
+
+    height: 40px;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { root.clicked(); }
+
+    HorizontalLayout {
+        spacing: 12px;
+        alignment: start;
+
+        VerticalLayout {
+            alignment: center;
+
+            Icon {
+                width: 18px;
+                height: 18px;
+                data: root.icon;
+                stroked: true;
+                color: Theme.text-secondary;
+            }
+        }
+        Text {
+            text: root.text;
+            font-size: 15px;
+            color: touch.has-hover ? Theme.accent-text : Theme.text-secondary;
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            alignment: center;
+
+            Icon {
+                width: 14px;
+                height: 14px;
+                data: Icons.external;
+                stroked: true;
+                color: Theme.text-secondary;
+            }
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SettingsPage inherits ScrollView {
+    in property <string> title;
+
+    VerticalLayout {
+        alignment: start;
+        padding-top: 22px;
+        padding-bottom: 40px;
+        // In the middle of a wide window, the controls within reach of what they set.
+        padding-left: 40px + Page.beside(root.visible-width - 80px, Page.narrow);
+        padding-right: 40px + Page.beside(root.visible-width - 80px, Page.narrow);
+        spacing: 24px;
+
+        if root.title != "": Text {
+            text: root.title;
+            font-size: 28px;
+            font-weight: 800;
+            color: Theme.text;
+        }
+        @children
+    }
+}
+
+/// Settings, in tabs: Freya's look, audio and visualizer; the music folders, scans and artists;
+/// the server the library is on; and the account, with Last.fm.
+export component SettingsView inherits Rectangle {
+    /// The tab shown: "general", "library", "server" or "account".
+    in-out property <string> tab: "general";
+    /// Open the dialog for the library's folders, or for the fanart.tv key.
+    callback manage-folders();
+    callback edit-fanart-key();
+    /// Open the dialog for finding a server.
+    callback find-servers();
+    /// Open the dialog for backing up the server, or for restoring a backup; or the folder
+    /// browser for exporting ("export") or importing ("import") what the users made.
+    callback back-up();
+    callback restore();
+    callback transfer(string);
+
+    property <string> server-name;
+    property <string> invite-name;
+    property <bool> invite-admin;
+
+    VerticalLayout {
+        // The title and tabs stay put while a tab scrolls.
+        VerticalLayout {
+            vertical-stretch: 0;
+            padding-top: 24px;
+            // As the page under them.
+            padding-left: 40px + Page.beside(root.width - 80px, Page.narrow);
+            padding-right: 40px + Page.beside(root.width - 80px, Page.narrow);
+            spacing: 14px;
+
+            Text {
+                text: "Settings";
+                font-size: 28px;
+                font-weight: 800;
+                color: Theme.text;
+            }
+            VerticalLayout {
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 24px;
+
+                    PageTab {
+                        text: "General";
+                        selected: root.tab == "general";
+                        clicked => { root.tab = "general"; }
+                    }
+                    PageTab {
+                        text: "Library";
+                        selected: root.tab == "library";
+                        clicked => { root.tab = "library"; }
+                    }
+                    PageTab {
+                        text: "Server";
+                        selected: root.tab == "server";
+                        clicked => { root.tab = "server"; }
+                    }
+                    PageTab {
+                        text: "Account";
+                        selected: root.tab == "account";
+                        clicked => { root.tab = "account"; }
+                    }
+                }
+                Rectangle {
+                    height: 1px;
+                    background: Theme.divider;
+                }
+            }
+        }
+
+        SettingsPage {
+            vertical-stretch: 1;
+
+            if root.tab == "general": SettingsSection {
+                title: "Appearance";
+
+                SettingsRow {
+                    label: "Color scheme";
+                    detail: "Follow your system theme, or pick light or dark.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        SegmentedTrack {
+                            SegmentButton {
+                                text: "System";
+                                selected: App.theme == "system";
+                                clicked => { App.set-theme("system"); }
+                            }
+                            SegmentButton {
+                                text: "Light";
+                                selected: App.theme == "light";
+                                clicked => { App.set-theme("light"); }
+                            }
+                            SegmentButton {
+                                text: "Dark";
+                                selected: App.theme == "dark";
+                                clicked => { App.set-theme("dark"); }
+                            }
+                        }
+                    }
+                }
+                if Platform.os != OperatingSystemType.macos: SettingsRow {
+                    divided: true;
+                    label: "Keep running when closed";
+                    detail: Platform.os == OperatingSystemType.windows
+                        ? "Closing the window leaves Freya playing in the notification area. Use Exit to quit."
+                        : "Closing the window minimizes Freya to the taskbar. Use Exit to quit.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        Toggle {
+                            label: "Keep running when closed";
+                            checked: App.close-minimizes;
+                            toggled => { App.set-close-minimizes(!App.close-minimizes); }
+                        }
+                    }
+                }
+                SettingsRow {
+                    divided: true;
+                    label: "Skin";
+                    detail: "Switch between the built-in look and installed skins.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        TextButton {
+                            text: "Choose skin…";
+                            clicked => { App.show-skins(); }
+                        }
+                    }
+                }
+            }
+
+            if root.tab == "general": SettingsSection {
+                title: "Audio";
+
+                SettingsRow {
+                    label: "Output device";
+                    detail: "Choose where Freya plays audio without stopping playback.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        AudioDevicePicker { }
+                    }
+                }
+            }
+
+            if root.tab == "general" && Server.remote: SettingsSection {
+                title: "Streaming from " + Server.name;
+
+                SettingsRow {
+                    label: "Quality";
+                    detail: "Automatic streams original files while your network keeps up, and Opus when slower.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        SegmentedTrack {
+                            SegmentButton {
+                                text: "Automatic";
+                                selected: App.stream-quality == "auto";
+                                clicked => { App.set-stream-quality("auto"); }
+                            }
+                            SegmentButton {
+                                text: "Original";
+                                selected: App.stream-quality == "original";
+                                clicked => { App.set-stream-quality("original"); }
+                            }
+                            SegmentButton {
+                                text: "High";
+                                selected: App.stream-quality == "high";
+                                clicked => { App.set-stream-quality("high"); }
+                            }
+                            SegmentButton {
+                                text: "Normal";
+                                selected: App.stream-quality == "normal";
+                                clicked => { App.set-stream-quality("normal"); }
+                            }
+                        }
+                    }
+                }
+                SettingsRow {
+                    divided: true;
+                    label: "Local cache limit";
+                    detail: "Played tracks stay on this computer for instant replay." + (App.stream-cache-used != "" ? " Currently " + App.stream-cache-used + "." : "");
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        SegmentedTrack {
+                            SegmentButton {
+                                text: "Automatic";
+                                selected: App.stream-cache == "auto";
+                                clicked => { App.set-stream-cache("auto"); }
+                            }
+                            SegmentButton {
+                                text: "5 GB";
+                                selected: App.stream-cache == "5";
+                                clicked => { App.set-stream-cache("5"); }
+                            }
+                            SegmentButton {
+                                text: "20 GB";
+                                selected: App.stream-cache == "20";
+                                clicked => { App.set-stream-cache("20"); }
+                            }
+                            SegmentButton {
+                                text: "50 GB";
+                                selected: App.stream-cache == "50";
+                                clicked => { App.set-stream-cache("50"); }
+                            }
+                        }
+                    }
+                }
+                SettingsRow {
+                    divided: true;
+                    label: "Clear cached music";
+                    detail: "Removes local copies; tracks are fetched again as you play them.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        ConfirmButton {
+                            text: "Clear";
+                            confirm-text: "Clear cache";
+                            confirmed => { App.clear-stream-cache(); }
+                        }
+                    }
+                }
+            }
+
+            if root.tab == "general": SettingsSection {
+                title: "Visualizer";
+
+                SettingsRow {
+                    label: "Mode";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        SegmentedTrack {
+                            SegmentButton {
+                                text: "Spectrum";
+                                selected: Visualizer.mode == "spectrum";
+                                clicked => { Visualizer.set-mode("spectrum"); }
+                            }
+                            SegmentButton {
+                                text: "Oscilloscope";
+                                selected: Visualizer.mode == "oscilloscope";
+                                clicked => { Visualizer.set-mode("oscilloscope"); }
+                            }
+                            SegmentButton {
+                                text: "Hologram";
+                                selected: Visualizer.mode == "hologram";
+                                clicked => { Visualizer.set-mode("hologram"); }
+                            }
+                            SegmentButton {
+                                text: "Off";
+                                selected: Visualizer.mode == "off";
+                                clicked => { Visualizer.set-mode("off"); }
+                            }
+                        }
+                    }
+                }
+                SettingsRow {
+                    divided: true;
+                    label: "Frame rate";
+                    detail: "60 fps is smoother at slightly higher power use. Hologram always runs at 60 fps.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        SegmentedTrack {
+                            SegmentButton {
+                                text: "30 fps";
+                                selected: Visualizer.fps == 30;
+                                clicked => { Visualizer.set-fps(30); }
+                            }
+                            SegmentButton {
+                                text: "60 fps";
+                                selected: Visualizer.fps == 60;
+                                clicked => { Visualizer.set-fps(60); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.tab == "library": SettingsSection {
+                title: "Folders & Scanning";
+
+                if Library.folders.length == 0: SettingsRow {
+                    label: Server.state != "connected" ? "Waiting for " + Server.name + "…"
+                        : "No music folders added yet";
+                    detail: Server.state != "connected" ? "Your music folders appear once connected."
+                        : "Add the folders on the server where your music is stored.";
+                }
+                for folder[i] in Library.folders: SettingsRow {
+                    divided: i > 0;
+                    label: folder;
+
+                    // With one folder, the library's Scan below is that folder's.
+                    if !Library.scanning && Library.folders.length > 1: VerticalLayout {
+                        alignment: center;
+
+                        TextButton {
+                            text: "Scan folder";
+                            clicked => { Library.scan-one-folder(i); }
+                        }
+                    }
+                }
+                SettingsRow {
+                    divided: true;
+                    label: Library.scanning ? Library.status : "Scan library";
+                    detail: Library.scanning ? ""
+                        : Library.last-scan != "" ? "Last scan: " + Library.last-scan
+                        : "Reads new and changed files, album covers, and missing artist info.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            if Library.scanning: TextButton {
+                                text: "Stop";
+                                danger: true;
+                                clicked => { Library.stop-scan(); }
+                            }
+                            if !Library.scanning: TextButton {
+                                text: "Scan library";
+                                primary: true;
+                                clicked => { Library.rescan(); }
+                            }
+                            TextButton {
+                                text: "Manage folders…";
+                                clicked => { root.manage-folders(); }
+                            }
+                        }
+                    }
+                }
+                SettingsRow {
+                    divided: true;
+                    label: "Watch folders for changes";
+                    detail: "Automatically scans new or edited files. Network shares may still need a scheduled scan.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        Toggle {
+                            label: "Watch folders for changes";
+                            checked: Library.watch-folders;
+                            toggled => { Library.set-watch-folders(!Library.watch-folders); }
+                        }
+                    }
+                }
+                SettingsRow {
+                    divided: true;
+                    label: "Scheduled full scan";
+                    detail: "Catches changes that folder watching misses, such as on network drives.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        SegmentedTrack {
+                            SegmentButton {
+                                text: "Never";
+                                selected: Library.scan-every-hours == 0;
+                                clicked => { Library.set-scan-every-hours(0); }
+                            }
+                            SegmentButton {
+                                text: "Hourly";
+                                selected: Library.scan-every-hours == 1;
+                                clicked => { Library.set-scan-every-hours(1); }
+                            }
+                            SegmentButton {
+                                text: "6h";
+                                selected: Library.scan-every-hours == 6;
+                                clicked => { Library.set-scan-every-hours(6); }
+                            }
+                            SegmentButton {
+                                text: "12h";
+                                selected: Library.scan-every-hours == 12;
+                                clicked => { Library.set-scan-every-hours(12); }
+                            }
+                            SegmentButton {
+                                text: "Daily";
+                                selected: Library.scan-every-hours == 24;
+                                clicked => { Library.set-scan-every-hours(24); }
+                            }
+                        }
+                    }
+                }
+                SettingsRow {
+                    divided: true;
+                    label: "Scan on startup";
+                    detail: "Runs a full scan whenever Freya Server starts.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        Toggle {
+                            label: "Scan on startup";
+                            checked: Library.scan-at-start;
+                            toggled => { Library.set-scan-at-start(!Library.scan-at-start); }
+                        }
+                    }
+                }
+                SettingsRow {
+                    divided: true;
+                    label: "Force full file rescan";
+                    detail: "Re-reads all tags and album covers regardless of modification dates. Keeps artist artwork and bios.";
+
+                    if !Library.scanning: VerticalLayout {
+                        alignment: center;
+
+                        TextButton {
+                            text: "Rescan files";
+                            clicked => { Library.rescan-files(); }
+                        }
+                    }
+                }
+            }
+
+            if root.tab == "library": SettingsSection {
+                title: "Metadata & Artwork";
+
+                SettingsRow {
+                    label: "Release types and genres from MusicBrainz";
+                    detail: "Fills in album/single/EP/compilation type and missing genres. Sends album artists and titles to MusicBrainz.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        Toggle {
+                            label: "Release types and genres from MusicBrainz";
+                            checked: Library.album-kinds-online;
+                            toggled => { Library.set-album-kinds-online(!Library.album-kinds-online); }
+                        }
+                    }
+                }
+                SettingsRow {
+                    divided: true;
+                    label: "Artist biographies from Wikipedia";
+                    detail: "Preferred over Last.fm when available. Sends MusicBrainz IDs to MusicBrainz, Wikidata, and Wikipedia.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        Toggle {
+                            label: "Artist biographies from Wikipedia";
+                            checked: Library.artist-wikipedia-online;
+                            toggled => { Library.set-artist-wikipedia-online(!Library.artist-wikipedia-online); }
+                        }
+                    }
+                }
+                SettingsRow {
+                    divided: true;
+                    label: "Artist biographies from Last.fm";
+                    detail: "Fallback artist biographies from Last.fm. Sends artist names to Last.fm.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        Toggle {
+                            label: "Artist biographies from Last.fm";
+                            checked: Library.artist-bios-online;
+                            toggled => { Library.set-artist-bios-online(!Library.artist-bios-online); }
+                        }
+                    }
+                }
+                SettingsRow {
+                    divided: true;
+                    label: "Artist pictures from Deezer";
+                    detail: "Used when no local artist.jpg or fanart.tv image exists. Sends artist names to Deezer.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        Toggle {
+                            label: "Artist pictures from Deezer";
+                            checked: Library.artist-pictures-online;
+                            toggled => { Library.set-artist-pictures-online(!Library.artist-pictures-online); }
+                        }
+                    }
+                }
+                SettingsRow {
+                    divided: true;
+                    label: "Artist pictures from fanart.tv";
+                    detail: Library.fanart-key == ""
+                        ? "Add a personal fanart.tv API key for artist portraits and wide banners. Local folder images come first."
+                        : "Personal API key saved. Local folder images (artist.jpg, fanart.jpg) take priority.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        TextButton {
+                            text: Library.fanart-key == "" ? "Add Key…" : "Change Key…";
+                            clicked => { root.edit-fanart-key(); }
+                        }
+                    }
+                }
+            }
+
+            if root.tab == "library": SettingsSection {
+                title: "Radio Directory";
+
+                SettingsRow {
+                    label: "Stations from Radio Browser";
+                    detail: "Adds tens of thousands of stations to Browse (refreshed weekly). Reports station plays to Radio Browser.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        Toggle {
+                            label: "Stations from Radio Browser";
+                            checked: Library.radio-directory-online;
+                            toggled => { Library.set-radio-directory-online(!Library.radio-directory-online); }
+                        }
+                    }
+                }
+            }
+
+            if root.tab == "server": SettingsSection {
+                title: "Connection";
+
+                SettingsRow {
+                    label: "Connected to " + Server.name;
+                    detail: Server.state == "unreachable" ? "Unreachable — retrying automatically. " + Server.error
+                        : Server.state == "log-in" || Server.state == "version" ? Server.error
+                        : Server.state == "connecting" ? "Connecting…"
+                        : "Certificate fingerprint: " + Server.fingerprint;
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            if Server.state == "log-in": TextButton {
+                                text: "Log in…";
+                                primary: true;
+                                clicked => {
+                                    Server.choose-address(Server.address);
+                                    root.find-servers();
+                                }
+                            }
+                            TextButton {
+                                text: "Switch server…";
+                                clicked => { root.find-servers(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.tab == "server" && Server.admin: SettingsSection {
+                title: "Freya Server";
+
+                SettingsRow {
+                    label: "Name on the network";
+                    detail: "Other computers see this server as " + Server.server-name + ".";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            FormField {
+                                width: 200px;
+                                placeholder: Server.server-name;
+                                text <=> root.server-name;
+                                accepted => {
+                                    if (root.server-name != "") {
+                                        Server.set-server-name(root.server-name);
+                                        root.server-name = "";
+                                    }
+                                }
+                            }
+                            TextButton {
+                                text: "Save";
+                                primary: root.server-name != "";
+                                clicked => {
+                                    if (root.server-name != "") {
+                                        Server.set-server-name(root.server-name);
+                                        root.server-name = "";
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                SettingsRow {
+                    divided: true;
+                    label: "Allow network connections";
+                    detail: Server.network
+                        ? "Other computers on your network can discover this server and connect with a code."
+                        : "Only this computer can connect.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        Toggle {
+                            label: "Allow network connections";
+                            checked: Server.network;
+                            toggled => { Server.set-network(!Server.network); }
+                        }
+                    }
+                }
+                if Server.network: SettingsRow {
+                    divided: true;
+                    label: "Add a device";
+                    detail: Server.connection-code-error != "" ? Server.connection-code-error
+                        : Server.connection-code != ""
+                        ? "Enter this code on the new device before " + Server.connection-code-until + "."
+                        : "Generate a one-time code to verify this server on another device.";
+
+                    HorizontalLayout {
+                        spacing: 14px;
+
+                        if Server.connection-code != "": Text {
+                            text: Server.connection-code;
+                            font-size: 22px;
+                            font-weight: 700;
+                            letter-spacing: 1px;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                            accessible-role: text;
+                            accessible-label: "Connection code " + Server.connection-code;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+
+                            TextButton {
+                                text: Server.connection-code != "" ? "New Code" : "Show Code";
+                                clicked => { Server.show-connection-code(); }
+                            }
+                        }
+                    }
+                }
+                SettingsRow {
+                    divided: true;
+                    label: "Start at login";
+                    detail: Server.start-at-login
+                        ? "Freya Server starts automatically when you log in."
+                        : "Starts only when launched manually.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        Toggle {
+                            label: "Start Freya Server at login";
+                            checked: Server.start-at-login;
+                            toggled => { Server.set-start-at-login(!Server.start-at-login); }
+                        }
+                    }
+                }
+                if Server.update-state != "": SettingsRow {
+                    divided: true;
+                    label: Server.update-state == "available" ? "Freya Server " + Server.update-version + " is available"
+                        : "Freya Server " + Server.update-current;
+                    detail: Server.update-state == "available"
+                        ? (Server.update-can-install ? "Running " + Server.update-current + ". The server restarts automatically after updating."
+                            : "Running " + Server.update-current + ". Download and install the update on the server computer.")
+                        : Server.update-state == "downloading" ? "Downloading " + Server.update-version + "… " + round(Server.update-progress * 100) + "%"
+                        : Server.update-state == "installed" ? "Restarting as " + Server.update-version + "…"
+                        : Server.update-state == "checking" ? "Checking for updates…"
+                        : Server.update-state == "up-to-date" ? "Up to date."
+                        : Server.update-state == "failed" ? Server.update-error
+                        : "Checks daily and installs only when you confirm.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        if Server.update-state == "available": TextButton {
+                            text: Server.update-can-install ? "Update Server" : "Download…";
+                            primary: true;
+                            clicked => { Server.install-update(); }
+                        }
+                        if Server.update-state != "available" && Server.update-state != "downloading" && Server.update-state != "installed": TextButton {
+                            text: Server.update-state == "checking" ? "Checking…" : "Check for Updates";
+                            clicked => { Server.check-update(); }
+                        }
+                    }
+                }
+            }
+
+            if root.tab == "server" && Server.owner: SettingsSection {
+                title: "Backup & Transfer";
+
+                SettingsRow {
+                    label: "Back up server";
+                    detail: Server.backup-state == "running" ? "Backing up… " + round(Server.backup-progress * 100) + "%"
+                        : Server.backup-detail != "" ? Server.backup-detail
+                        : "Saves database, artwork, playlists, stations, settings, and users into one archive.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        if Server.backup-state == "running": TextButton {
+                            text: "Cancel";
+                            clicked => { App.cancel-activity("backup"); }
+                        }
+                        if Server.backup-state != "running": TextButton {
+                            text: "Back up…";
+                            clicked => { root.back-up(); }
+                        }
+                    }
+                }
+                SettingsRow {
+                    divided: true;
+                    label: "Restore backup";
+                    detail: "Restores a full server archive on this or another computer.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        TextButton {
+                            text: "Restore…";
+                            clicked => { root.restore(); }
+                        }
+                    }
+                }
+                SettingsRow {
+                    divided: true;
+                    label: "Export & import user data";
+                    detail: Server.transferring ? "Working…"
+                        : Server.transfer-detail != "" ? Server.transfer-detail
+                        : "Playlists, play history, favourites, stations, and metadata edits (no passwords).";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            TextButton {
+                                text: "Export…";
+                                clicked => { root.transfer("export"); }
+                            }
+                            TextButton {
+                                text: "Import…";
+                                clicked => { root.transfer("import"); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.tab == "account" && Server.user != "": SettingsSection {
+                title: "Account";
+
+                SettingsRow {
+                    label: "Signed in as " + Server.user;
+                    detail: Server.password-error != "" ? Server.password-error
+                        : Server.password-waiting ? "Finish setting your password in the browser."
+                        : Server.has-password ? "Password is set for signing in on other computers."
+                        : "Set a password to connect from other computers.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            TextButton {
+                                text: Server.has-password ? "Change Password…" : "Set Password…";
+                                primary: !Server.has-password;
+                                clicked => { Server.change-password(); }
+                            }
+                            TextButton {
+                                text: "Log out";
+                                clicked => { Server.log-out(); }
+                            }
+                        }
+                    }
+                }
+                for device in Server.devices: SettingsRow {
+                    divided: true;
+                    label: device.name + (device.this ? " (this computer)" : "");
+                    detail: (device.joined == "paired" ? "Paired " + device.connected
+                        : device.joined == "logged-in" ? "Signed in " + device.connected
+                        : "Connected " + device.connected)
+                        + (device.used != "" ? " · last used " + device.used : "");
+
+                    if !device.this: VerticalLayout {
+                        alignment: center;
+
+                        ConfirmButton {
+                            text: "Disconnect";
+                            confirm-text: "Disconnect";
+                            confirmed => { Server.revoke(device.id); }
+                        }
+                    }
+                }
+            }
+
+            if root.tab == "account" && Server.admin && Server.users.length > 0: SettingsSection {
+                title: "Users";
+
+                SettingsRow {
+                    label: "Invite a user";
+                    detail: Server.invite-error != "" ? Server.invite-error
+                        : "Creates a one-time code so they can join and pick their own password.";
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: end;
+
+                        VerticalLayout {
+                            alignment: center;
+
+                            FormField {
+                                width: 160px;
+                                placeholder: "Name";
+                                text <=> root.invite-name;
+                                accepted => {
+                                    Server.invite-user(root.invite-name, root.invite-admin);
+                                    root.invite-name = "";
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+
+                            SegmentedTrack {
+                                SegmentButton {
+                                    text: "Listener";
+                                    selected: !root.invite-admin;
+                                    clicked => { root.invite-admin = false; }
+                                }
+                                SegmentButton {
+                                    text: "Admin";
+                                    selected: root.invite-admin;
+                                    clicked => { root.invite-admin = true; }
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+
+                            TextButton {
+                                text: "Invite";
+                                primary: root.invite-name != "";
+                                clicked => {
+                                    Server.invite-user(root.invite-name, root.invite-admin);
+                                    root.invite-name = "";
+                                }
+                            }
+                        }
+                    }
+                }
+                if Server.invite-code != "": SettingsRow {
+                    divided: true;
+                    label: "Invitation code for " + Server.invite-for;
+                    detail: "They enter this in Settings › Server on their computer. Single use, valid until " + Server.invite-until + ".";
+
+                    HorizontalLayout {
+                        spacing: 14px;
+
+                        Text {
+                            text: Server.invite-code;
+                            font-size: 22px;
+                            font-weight: 700;
+                            letter-spacing: 1px;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                            accessible-role: text;
+                            accessible-label: "Invitation code " + Server.invite-code;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+
+                            TextButton {
+                                text: "Done";
+                                clicked => { Server.hide-invite-code(); }
+                            }
+                        }
+                    }
+                }
+                for user in Server.users: SettingsRow {
+                    divided: true;
+                    label: user.name + (user.state == "owner" ? " (owner)" : "");
+                    detail: (user.role == "admin" ? "Admin" : "Listener")
+                        + (user.state == "invited" ? " · invited until " + user.invited-until
+                        : user.state == "not-joined" ? " · invite expired"
+                        : "")
+                        + " · " + user.devices + (user.devices == 1 ? " device" : " devices");
+
+                    if user.state != "owner": VerticalLayout {
+                        alignment: center;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            TextButton {
+                                text: user.state == "joined" ? "Reset Code" : "New Code";
+                                clicked => { Server.invite-again(user.name); }
+                            }
+                            ConfirmButton {
+                                text: "Remove";
+                                confirm-text: "Remove";
+                                confirmed => { Server.remove-user(user.name); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.tab == "account": SettingsSection {
+                title: "Last.fm";
+
+                if LastFm.state == "unavailable": SettingsRow {
+                    label: "Scrobbling unavailable in this build";
+                    detail: "Release builds include Last.fm support; builds without an API key do not.";
+                }
+                if LastFm.state == "disconnected": SettingsRow {
+                    label: "Scrobble plays to Last.fm";
+                    detail: LastFm.error != "" ? LastFm.error
+                        : "Counts tracks played past half their length or four minutes. Radio is never scrobbled.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        TextButton {
+                            text: "Connect…";
+                            primary: true;
+                            clicked => { LastFm.connect(); }
+                        }
+                    }
+                }
+                if LastFm.state == "authorizing": SettingsRow {
+                    label: "Waiting for browser authorization";
+                    detail: "Approve Freya on the Last.fm page that opened in your browser.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            TextButton {
+                                text: "Open page again";
+                                clicked => { LastFm.connect(); }
+                            }
+                            TextButton {
+                                text: "Cancel";
+                                clicked => { LastFm.cancel(); }
+                            }
+                        }
+                    }
+                }
+                if LastFm.state == "connected": SettingsRow {
+                    label: "Connected as " + LastFm.user;
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        ConfirmButton {
+                            text: "Disconnect";
+                            confirm-text: "Disconnect";
+                            confirmed => { LastFm.disconnect(); }
+                        }
+                    }
+                }
+                if LastFm.state == "connected": SettingsRow {
+                    divided: true;
+                    label: "Scrobble what you play";
+                    detail: LastFm.error != "" ? LastFm.error
+                        : LastFm.waiting == 1 ? "1 play queued."
+                        : LastFm.waiting > 1 ? LastFm.waiting + " plays queued."
+                        : "";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        Toggle {
+                            label: "Scrobble what you play";
+                            checked: LastFm.scrobbling;
+                            toggled => { LastFm.set-scrobbling(!LastFm.scrobbling); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

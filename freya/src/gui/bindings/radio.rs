@@ -21,6 +21,21 @@ pub(super) fn bind(b: &Binder) {
     );
     b.bind(
         "Radio",
+        "edit",
+        Box::new(|app, args| {
+            if let (Some(Value::String(name)), Some(Value::String(url))) =
+                (args.get(1), args.get(2))
+            {
+                app.radio_error = app
+                    .stations
+                    .edit(index(args, 0), name, url)
+                    .err()
+                    .unwrap_or_default();
+            }
+        }),
+    );
+    b.bind(
+        "Radio",
         "remove",
         Box::new(|app, args| app.stations.remove(index(args, 0))),
     );
@@ -29,6 +44,7 @@ pub(super) fn bind(b: &Binder) {
         "find",
         Box::new(|app, args| {
             if let Some(Value::String(text)) = args.first() {
+                app.radio_logos.clear_pending();
                 app.radio.find(text);
             }
         }),
@@ -38,6 +54,7 @@ pub(super) fn bind(b: &Binder) {
         "toggle-tag",
         Box::new(|app, args| {
             if let Some(Value::String(id)) = args.first() {
+                app.radio_logos.clear_pending();
                 app.radio.toggle_tag(id);
             }
         }),
@@ -45,9 +62,19 @@ pub(super) fn bind(b: &Binder) {
     b.bind(
         "Radio",
         "show-shelf",
-        Box::new(|app, args| app.radio.show_shelf(index(args, 0))),
+        Box::new(|app, args| {
+            app.radio_logos.clear_pending();
+            app.radio.show_shelf(index(args, 0));
+        }),
     );
-    b.bind("Radio", "clear-find", Box::new(|app, _| app.radio.clear()));
+    b.bind(
+        "Radio",
+        "clear-find",
+        Box::new(|app, _| {
+            app.radio_logos.clear_pending();
+            app.radio.clear();
+        }),
+    );
     b.bind("Radio", "more", Box::new(|app, _| app.radio.more()));
     b.bind(
         "Radio",

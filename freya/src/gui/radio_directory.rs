@@ -1,10 +1,11 @@
 //! The server's radio directory, as the radio view browses it: the first page's rows and tags,
 //! and the stations found by the tags and words chosen, a page at a time. The server is asked
-//! on a thread of its own, and what it answers is taken on the next tick.
+//! on worker threads, and what it answers is taken on the next tick.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
 
 use freya_protocol::{
     DirectoryStation, RadioDirectoryStatus, RadioQuery, RadioResults, RadioShelf, RadioTag,
@@ -16,6 +17,8 @@ use super::skin_state::string;
 
 /// How many stations are asked for at once.
 const PAGE: u32 = 60;
+/// Pause before sending a typed search query, so fast typing does not flood the server.
+const SEARCH_DEBOUNCE: Duration = Duration::from_millis(150);
 /// The kinds of tags, as their rows are shown, and how many of each the first page offers.
 const KINDS: &[(RadioTagKind, &str, usize)] = &[
     (RadioTagKind::Quality, "Quality", 3),
@@ -25,6 +28,12 @@ const KINDS: &[(RadioTagKind, &str, usize)] = &[
     (RadioTagKind::Era, "Decades", 7),
     (RadioTagKind::Format, "Formats", 7),
 ];
+
+struct SearchJob {
+    server: Arc<dyn Server>,
+    asked: u64,
+    query: RadioQuery,
+}
 
 enum Answer {
     /// The directory's state, first page and tags.
@@ -43,6 +52,11 @@ pub struct Directory {
     shelves: Vec<RadioShelf>,
     /// Every tag of the directory.
     tags: Vec<RadioTag>,
+    /// Tag id → display name for O(1) lookups when building station rows.
+    tag_names: HashMap<String, String>,
+    /// Directory stations seen so far, indexed by stream URL, to enrich Saved stations and the
+    /// player bar with logos, tags and quality.
+    known: HashMap<String, DirectoryStation>,
     /// The words and tags looked for.
     text: String,
     chosen: Vec<String>,
@@ -54,6 +68,10 @@ pub struct Directory {
     asked: u64,
     /// Whether an answer is awaited for it.
     asking: bool,
+    /// Pending debounced search text deadline.
+    debounce: Option<Instant>,
+    /// Single worker channel for searches, avoiding spawning an OS thread per keystroke.
+    search_tx: Option<Sender<SearchJob>>,
     answers: (Sender<Answer>, Receiver<Answer>),
     /// Goes up with every change, so the skin's rows are only made again after one.
     version: u64,
@@ -66,6 +84,8 @@ impl Directory {
             status: RadioDirectoryStatus::default(),
             shelves: Vec::new(),
             tags: Vec::new(),
+            tag_names: HashMap::new(),
+            known: HashMap::new(),
             text: String::new(),
             chosen: Vec::new(),
             found: Vec::new(),
@@ -73,6 +93,8 @@ impl Directory {
             refine: Vec::new(),
             asked: 0,
             asking: false,
+            debounce: None,
+            search_tx: None,
             answers: channel(),
             version: 0,
         }
@@ -85,18 +107,38 @@ impl Directory {
     }
 
     /// Asks the server for the directory again: it changed, or the server is new.
+    /// Fetches status, shelves and tags concurrently to save two round trips.
     pub fn reload(&mut self) {
         let Some(server) = self.server.clone() else {
             return;
         };
         let answers = self.answers.0.clone();
-        std::thread::spawn(move || {
-            let home = server
-                .radio_directory()
-                .and_then(|status| Ok((status, server.radio_shelves()?, server.radio_tags()?)));
-            let _ = answers.send(Answer::Home(home));
-        });
+        std::thread::Builder::new()
+            .name("freya-radio-home".into())
+            .spawn(move || {
+                let home = std::thread::scope(|scope| {
+                    let s1 = Arc::clone(&server);
+                    let s2 = Arc::clone(&server);
+                    let s3 = Arc::clone(&server);
+                    let status = scope.spawn(move || s1.radio_directory());
+                    let shelves = scope.spawn(move || s2.radio_shelves());
+                    let tags = scope.spawn(move || s3.radio_tags());
+                    let status = status.join().unwrap_or_else(|_| {
+                        Err(freya_protocol::ApiError("radio status failed".into()))
+                    })?;
+                    let shelves = shelves.join().unwrap_or_else(|_| {
+                        Err(freya_protocol::ApiError("radio shelves failed".into()))
+                    })?;
+                    let tags = tags.join().unwrap_or_else(|_| {
+                        Err(freya_protocol::ApiError("radio tags failed".into()))
+                    })?;
+                    Ok((status, shelves, tags))
+                });
+                let _ = answers.send(Answer::Home(home));
+            })
+            .ok();
         if self.is_searching() {
+            self.debounce = None;
             self.search(0);
         }
     }
@@ -121,12 +163,22 @@ impl Directory {
     pub fn find(&mut self, text: &str) {
         if self.text != text {
             self.text = text.to_owned();
-            self.start();
+            if self.text.trim().is_empty() {
+                self.debounce = None;
+                self.start();
+            } else {
+                // Keep UI responsive immediately and wait briefly for typing to pause.
+                self.asked += 1;
+                self.asking = true;
+                self.debounce = Some(Instant::now() + SEARCH_DEBOUNCE);
+                self.version += 1;
+            }
         }
     }
 
     /// Looks for the tag `id` too, or no longer.
     pub fn toggle_tag(&mut self, id: &str) {
+        self.debounce = None;
         match self.chosen.iter().position(|t| t == id) {
             Some(at) => {
                 self.chosen.remove(at);
@@ -144,6 +196,7 @@ impl Directory {
         if shelf.tags.is_empty() {
             return;
         }
+        self.debounce = None;
         self.chosen = shelf.tags.clone();
         self.text.clear();
         self.start();
@@ -151,6 +204,7 @@ impl Directory {
 
     /// Back to the first page.
     pub fn clear(&mut self) {
+        self.debounce = None;
         self.text.clear();
         self.chosen.clear();
         self.start();
@@ -158,7 +212,11 @@ impl Directory {
 
     /// Asks for more of the stations found, when there are more and none are being asked for.
     pub fn more(&mut self) {
-        if self.is_searching() && !self.asking && (self.found.len() as u32) < self.total {
+        if self.is_searching()
+            && !self.asking
+            && self.debounce.is_none()
+            && (self.found.len() as u32) < self.total
+        {
             self.search(self.found.len() as u32);
         }
     }
@@ -177,6 +235,38 @@ impl Directory {
         }
     }
 
+    fn ensure_worker(&mut self) -> &Sender<SearchJob> {
+        if self.search_tx.is_none() {
+            let (tx, rx) = channel::<SearchJob>();
+            let answers = self.answers.0.clone();
+            std::thread::Builder::new()
+                .name("freya-radio-search".into())
+                .spawn(move || {
+                    while let Ok(mut job) = rx.recv() {
+                        // Coalesce bursty jobs: jump straight to the most recent queued request.
+                        while let Ok(newer) = rx.try_recv() {
+                            job = newer;
+                        }
+                        let offset = job.query.offset;
+                        let results = job.server.radio_search(&job.query);
+                        if answers
+                            .send(Answer::Found {
+                                asked: job.asked,
+                                offset,
+                                results,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                })
+                .ok();
+            self.search_tx = Some(tx);
+        }
+        self.search_tx.as_ref().expect("search worker")
+    }
+
     fn search(&mut self, offset: u32) {
         let Some(server) = self.server.clone() else {
             return;
@@ -188,27 +278,42 @@ impl Directory {
             limit: PAGE,
         };
         let asked = self.asked;
-        let answers = self.answers.0.clone();
         self.asking = true;
-        std::thread::spawn(move || {
-            let results = server.radio_search(&query);
-            let _ = answers.send(Answer::Found {
-                asked,
-                offset,
-                results,
-            });
+        let tx = self.ensure_worker();
+        let _ = tx.send(SearchJob {
+            server,
+            asked,
+            query,
         });
     }
 
-    /// Takes what the server answered. Returns whether anything changed.
+    /// Takes what the server answered and fires any due debounced search.
+    /// Returns whether anything changed.
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
+        if let Some(deadline) = self.debounce
+            && Instant::now() >= deadline
+        {
+            self.debounce = None;
+            if self.is_searching() {
+                self.search(0);
+            } else {
+                self.asking = false;
+                changed = true;
+            }
+        }
         while let Ok(answer) = self.answers.1.try_recv() {
             match answer {
                 Answer::Home(Ok((status, shelves, tags))) => {
                     self.status = status;
+                    for shelf in &shelves {
+                        for station in &shelf.stations {
+                            self.remember(station);
+                        }
+                    }
                     self.shelves = shelves;
                     self.tags = tags;
+                    self.rebuild_tag_names();
                     changed = true;
                 }
                 Answer::Home(Err(e)) => log::warn!("could not read the radio directory: {e}"),
@@ -220,9 +325,13 @@ impl Directory {
                     self.asking = false;
                     match results {
                         Ok(results) => {
+                            for station in &results.stations {
+                                self.remember(station);
+                            }
                             if offset == 0 {
                                 self.found = results.stations;
                                 self.refine = results.tags;
+                                self.rebuild_tag_names();
                             } else if offset as usize == self.found.len() {
                                 self.found.extend(results.stations);
                             }
@@ -241,8 +350,44 @@ impl Directory {
         changed
     }
 
+    /// Remembers a directory station by its URL so saved stations and the player bar can
+    /// reuse its logo, quality and genres.
+    pub fn remember(&mut self, station: &DirectoryStation) {
+        self.known
+            .insert(station.url.to_ascii_lowercase(), station.clone());
+    }
+
+    /// Looks up cached directory metadata for a station URL.
+    pub fn by_url(&self, url: &str) -> Option<&DirectoryStation> {
+        self.known.get(&url.to_ascii_lowercase())
+    }
+
+    /// Formats a station's metadata (`logo_url`, `detail`, `quality`) for saved station rows.
+    pub fn station_info(&self, url: &str) -> Option<(Option<&str>, String, String)> {
+        let station = self.by_url(url)?;
+        Some((
+            station.logo.as_deref(),
+            self.detail(station),
+            quality(station),
+        ))
+    }
+
+    fn rebuild_tag_names(&mut self) {
+        self.tag_names.clear();
+        for tag in self.tags.iter().chain(&self.refine) {
+            self.tag_names
+                .entry(tag.id.clone())
+                .or_insert_with(|| tag.name.clone());
+        }
+    }
+
     pub fn version(&self) -> u64 {
         self.version
+    }
+
+    /// Whether a debounced search is currently pending (so ticks stay responsive).
+    pub fn has_pending_search(&self) -> bool {
+        self.debounce.is_some()
     }
 
     /// The `index`th station shown: of those found, or of the first page's rows one after the
@@ -255,6 +400,25 @@ impl Directory {
         }
     }
 
+    /// Builds only the `found` station rows (e.g. when only logos arrived).
+    pub fn found_rows(
+        &self,
+        saved: &HashSet<String>,
+        playing: &dyn Fn(&str) -> bool,
+        logo: &mut dyn FnMut(&str) -> Option<slint::Image>,
+    ) -> Vec<Value> {
+        let mut row = |station: &DirectoryStation| self.station_row(station, saved, playing, logo);
+        if self.is_searching() {
+            self.found.iter().map(&mut row).collect()
+        } else {
+            self.shelves
+                .iter()
+                .flat_map(|s| &s.stations)
+                .map(&mut row)
+                .collect()
+        }
+    }
+
     /// What the skin shows of it: the stations shown, as `DirectoryStationRow`s, and the first
     /// page's rows, given which stations the server keeps, whether a station plays, and the
     /// logos at hand; the tags to choose and those chosen.
@@ -264,25 +428,13 @@ impl Directory {
         playing: &dyn Fn(&str) -> bool,
         logo: &mut dyn FnMut(&str) -> Option<slint::Image>,
     ) -> Rows {
-        let mut row = |station: &DirectoryStation| {
-            let logo = station.logo.as_deref().and_then(&mut *logo);
-            Value::Struct(Struct::from_iter([
-                ("logo".to_owned(), Value::Image(logo.unwrap_or_default())),
-                ("name".to_owned(), string(&station.name)),
-                ("detail".to_owned(), string(self.detail(station))),
-                ("quality".to_owned(), string(quality(station))),
-                (
-                    "saved".to_owned(),
-                    Value::Bool(saved.contains(&station.url)),
-                ),
-                ("playing".to_owned(), Value::Bool(playing(&station.url))),
-                ("featured".to_owned(), Value::Bool(station.featured)),
-            ]))
-        };
         let searching = self.is_searching();
         let mut shelves = Vec::new();
         let found: Vec<Value> = if searching {
-            self.found.iter().map(&mut row).collect()
+            self.found
+                .iter()
+                .map(|station| self.station_row(station, saved, playing, logo))
+                .collect()
         } else {
             let mut first = 0;
             let mut rows = Vec::new();
@@ -297,7 +449,12 @@ impl Directory {
                     ("tagged".to_owned(), Value::Bool(!shelf.tags.is_empty())),
                 ])));
                 first += shelf.stations.len();
-                rows.extend(shelf.stations.iter().map(&mut row));
+                rows.extend(
+                    shelf
+                        .stations
+                        .iter()
+                        .map(|station| self.station_row(station, saved, playing, logo)),
+                );
             }
             rows
         };
@@ -333,6 +490,28 @@ impl Directory {
         }
     }
 
+    fn station_row(
+        &self,
+        station: &DirectoryStation,
+        saved: &HashSet<String>,
+        playing: &dyn Fn(&str) -> bool,
+        logo: &mut dyn FnMut(&str) -> Option<slint::Image>,
+    ) -> Value {
+        let logo = station.logo.as_deref().and_then(logo);
+        Value::Struct(Struct::from_iter([
+            ("logo".to_owned(), Value::Image(logo.unwrap_or_default())),
+            ("name".to_owned(), string(&station.name)),
+            ("detail".to_owned(), string(self.detail(station))),
+            ("quality".to_owned(), string(quality(station))),
+            (
+                "saved".to_owned(),
+                Value::Bool(saved.contains(&station.url)),
+            ),
+            ("playing".to_owned(), Value::Bool(playing(&station.url))),
+            ("featured".to_owned(), Value::Bool(station.featured)),
+        ]))
+    }
+
     /// How the directory and the search go, for the skin.
     pub fn values(&self) -> Vec<(&'static str, Value)> {
         let total = if self.is_searching() {
@@ -351,22 +530,31 @@ impl Directory {
 
     /// The tag `id`, as the directory names it.
     fn tag(&self, id: &str) -> RadioTag {
-        self.tags
+        let name = self.tag_name(id).to_owned();
+        let stations = self
+            .tags
             .iter()
             .chain(&self.refine)
             .find(|t| t.id == id)
-            .cloned()
-            .unwrap_or_else(|| RadioTag {
-                id: id.to_owned(),
-                kind: RadioTagKind::of(id).unwrap_or(RadioTagKind::Genre),
-                name: id.split_once(':').map_or(id, |(_, name)| name).to_owned(),
-                stations: 0,
-            })
+            .map_or(0, |t| t.stations);
+        RadioTag {
+            id: id.to_owned(),
+            kind: RadioTagKind::of(id).unwrap_or(RadioTagKind::Genre),
+            name,
+            stations,
+        }
+    }
+
+    fn tag_name<'a>(&'a self, id: &'a str) -> &'a str {
+        self.tag_names
+            .get(id)
+            .map(String::as_str)
+            .unwrap_or_else(|| id.split_once(':').map_or(id, |(_, name)| name))
     }
 
     /// "Jazz · Italy · Italian": a station's tags but its quality, the first few.
-    fn detail(&self, station: &DirectoryStation) -> String {
-        let mut names: Vec<String> = Vec::new();
+    pub fn detail(&self, station: &DirectoryStation) -> String {
+        let mut names: Vec<&str> = Vec::new();
         let mut genres = 0;
         for id in &station.tags {
             let kind = RadioTagKind::of(id);
@@ -379,7 +567,7 @@ impl Directory {
                     continue;
                 }
             }
-            names.push(self.tag(id).name);
+            names.push(self.tag_name(id));
             if names.len() == 5 {
                 break;
             }
@@ -423,7 +611,7 @@ fn tag_row(tag: &RadioTag, chosen: bool) -> Value {
 }
 
 /// "Hi-Res", "Lossless" or "320 kbps".
-fn quality(station: &DirectoryStation) -> String {
+pub fn quality(station: &DirectoryStation) -> String {
     if station.tags.iter().any(|t| t == "quality:hi-res") {
         "Hi-Res".to_owned()
     } else if station.tags.iter().any(|t| t == "quality:lossless") {
@@ -474,5 +662,46 @@ mod tests {
         station.tags.clear();
         station.bitrate = 320;
         assert_eq!(quality(&station), "320 kbps");
+    }
+
+    #[test]
+    fn find_debounces_typing_and_clears_immediately() {
+        let mut dir = Directory::new();
+        dir.find("jaz");
+        assert!(dir.has_pending_search());
+        assert!(dir.is_searching());
+        dir.find("");
+        assert!(!dir.has_pending_search());
+        assert!(!dir.is_searching());
+    }
+
+    #[test]
+    fn remembers_station_metadata_by_url() {
+        let mut dir = Directory::new();
+        dir.tags = vec![RadioTag {
+            id: "genre:jazz".into(),
+            kind: RadioTagKind::Genre,
+            name: "Jazz".into(),
+            stations: 10,
+        }];
+        dir.rebuild_tag_names();
+        let station = DirectoryStation {
+            id: "freya:test".into(),
+            name: "Test Jazz".into(),
+            url: "https://Radio.Example.org/Stream".into(),
+            homepage: None,
+            logo: Some("https://radio.example.org/logo.png".into()),
+            tags: vec!["quality:lossless".into(), "genre:jazz".into()],
+            codec: "FLAC".into(),
+            bitrate: 0,
+            featured: true,
+        };
+        dir.remember(&station);
+        let (logo, detail, qual) = dir
+            .station_info("https://radio.example.org/stream")
+            .unwrap();
+        assert_eq!(logo, Some("https://radio.example.org/logo.png"));
+        assert_eq!(detail, "Jazz");
+        assert_eq!(qual, "Lossless");
     }
 }

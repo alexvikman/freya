@@ -536,6 +536,14 @@ export component W inherits Window { Text { text: Player.title; } }
     call(&ui, "Radio", "add", &[text(""), text("127.0.0.1:9/live")]);
     assert_eq!(global(&ui, "Radio", "error"), text(""));
     assert_eq!(stations(&ui), 1);
+    call(
+        &ui,
+        "Radio",
+        "edit",
+        &[num(0.0), text("Edited Radio"), text("127.0.0.1:9/live")],
+    );
+    assert_eq!(global(&ui, "Radio", "error"), text(""));
+    assert_eq!(stations(&ui), 1);
     let queued = titles(&ui).len();
     call(&ui, "Radio", "play", &[num(0.0)]);
     call(&ui, "Radio", "play", &[num(0.0)]);
@@ -641,8 +649,15 @@ export component W inherits Window { Text { text: Player.title; } }
         "add-url",
         &[text(&format!("{base}/list.pls"))],
     );
+    // Immediately after requesting a station, the player shows it as live and connecting.
+    app.borrow_mut().tick();
+    assert_eq!(global(&ui, "Player", "live"), Value::Bool(true));
+    assert_eq!(global(&ui, "Player", "buffering"), Value::Bool(true));
+
     let deadline = Instant::now() + Duration::from_secs(10);
-    while global(&ui, "Player", "live") != Value::Bool(true) {
+    while global(&ui, "Player", "live") != Value::Bool(true)
+        || global(&ui, "Player", "buffering") != Value::Bool(false)
+    {
         assert!(Instant::now() < deadline, "the station did not start");
         std::thread::sleep(Duration::from_millis(10));
         app.borrow_mut().tick();

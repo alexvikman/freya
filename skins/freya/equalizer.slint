@@ -1,0 +1,293 @@
+// 10-band graphic equalizer view and gain curve.
+
+import { Equalizer } from "@freya/v1.slint";
+import { ListView } from "std-widgets.slint";
+import { Theme, Icons } from "theme.slint";
+import { IconButton, MenuRow, TextButton, Toggle, MenuSurface } from "controls.slint";
+
+/// Gain in dB to a position in a slider track: +12 dB at 5 %, 0 dB at 50 %, -12 dB at 95 %,
+/// matching the curve's coordinates in the skin API.
+global Gain {
+    pure public function to-fraction(db: float) -> float {
+        0.5 - db / 12 * 0.45
+    }
+    pure public function from-fraction(fraction: float) -> float {
+        max(-12, min(12, (0.5 - fraction) / 0.45 * 12))
+    }
+    pure public function text(db: float) -> string {
+        (db > 0 ? "+" : "") + round(db * 10) / 10 + " dB"
+    }
+}
+
+/// One vertical gain slider's track, fill and knob, without input handling.
+component GainTrack inherits Rectangle {
+    in property <float> gain;
+    in property <bool> active;
+    in property <bool> enabled;
+
+    property <float> fraction: Gain.to-fraction(gain);
+
+    // Track
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        width: 4px;
+        border-radius: 2px;
+        background: Theme.track;
+    }
+    // Fill from 0 dB to the gain
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        width: 4px;
+        y: parent.height * min(0.5, root.fraction);
+        height: parent.height * abs(root.fraction - 0.5);
+        background: root.enabled ? Theme.accent : Theme.text-secondary;
+    }
+    // Knob
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height * root.fraction - self.height / 2;
+        width: root.active ? 16px : 12px;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: root.enabled ? Theme.accent : Theme.text-secondary;
+    }
+}
+
+/// The equalizer view: on/off, presets, and the preamp and ten bands with their curve.
+export component EqualizerView inherits VerticalLayout {
+    padding: 24px;
+    spacing: 16px;
+    alignment: start;
+
+    /// Band being changed, or -1; 10 is the preamp.
+    property <int> active: -1;
+    property <length> label-height: 20px;
+
+    Text {
+        text: "Equalizer";
+        font-size: 28px;
+        font-weight: 800;
+        color: Theme.text;
+    }
+
+    HorizontalLayout {
+        spacing: 10px;
+
+        VerticalLayout {
+            alignment: center;
+
+            Toggle {
+                label: "Equalizer on";
+                checked: Equalizer.enabled;
+                toggled => { Equalizer.toggle(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+
+            Text {
+                text: root.active == 10
+                    ? "Preamp: " + Gain.text(Equalizer.preamp)
+                    : root.active >= 0
+                        ? Equalizer.band-labels[root.active] + " Hz: " + Gain.text(Equalizer.bands[root.active])
+                        : Equalizer.preset-name;
+                font-size: 14px;
+                color: Theme.text-secondary;
+                overflow: elide;
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        presets-button := TextButton {
+            text: "Presets";
+            clicked => { presets.show(); }
+        }
+        TextButton {
+            text: "Reset";
+            clicked => { Equalizer.reset(); }
+        }
+        files-button := IconButton {
+            icon: Icons.more;
+            size: 30px;
+            label: "Equalizer files";
+            tooltip: "Load or save a preset file";
+            clicked => { files.show(); }
+        }
+    }
+
+    HorizontalLayout {
+        height: 280px;
+        spacing: 0;
+
+        // Preamp
+        VerticalLayout {
+            width: 44px;
+
+            preamp-track := GainTrack {
+                gain: Equalizer.preamp;
+                enabled: Equalizer.enabled;
+                active: root.active == 10;
+                accessible-role: slider;
+                accessible-label: "Preamp";
+                accessible-value: Gain.text(Equalizer.preamp);
+                accessible-action-increment => { Equalizer.set-preamp(Equalizer.preamp + 1); }
+                accessible-action-decrement => { Equalizer.set-preamp(Equalizer.preamp - 1); }
+
+                TouchArea {
+                    mouse-cursor: pointer;
+                    pointer-event(event) => {
+                        if (event.kind == PointerEventKind.down) {
+                            root.active = 10;
+                            Equalizer.set-preamp(Gain.from-fraction(self.mouse-y / self.height));
+                        } else if (event.kind == PointerEventKind.up) {
+                            root.active = -1;
+                        }
+                    }
+                    moved => { Equalizer.set-preamp(Gain.from-fraction(self.mouse-y / self.height)); }
+                    double-clicked => { Equalizer.set-preamp(0); }
+                }
+            }
+            Text {
+                height: root.label-height;
+                text: "Pre";
+                font-size: 13px;
+                color: Theme.text-secondary;
+                horizontal-alignment: center;
+                vertical-alignment: bottom;
+            }
+        }
+
+        Rectangle {
+            width: 13px;
+
+            Rectangle {
+                width: 1px;
+                height: parent.height - root.label-height;
+                y: 0;
+                background: Theme.divider;
+            }
+        }
+
+        // Bands, with the response curve behind them. One touch area covers them all, so a
+        // drag across several bands sets each one, like in Winamp.
+        bands := Rectangle {
+            horizontal-stretch: 1;
+
+            property <length> band-width: self.width / 10;
+            property <length> track-height: self.height - root.label-height;
+
+            Rectangle {
+                x: bands.band-width / 2;
+                y: 0;
+                width: bands.width - bands.band-width;
+                height: bands.track-height;
+
+                // 0 dB line
+                Rectangle {
+                    y: parent.height / 2;
+                    height: 1px;
+                    background: Theme.divider;
+                }
+                Path {
+                    width: parent.width;
+                    height: parent.height;
+                    viewbox-width: self.width / 1px;
+                    viewbox-height: self.height / 1px;
+                    commands: Equalizer.curve(self.width / 1px, self.height / 1px, Equalizer.bands);
+                    stroke: Equalizer.enabled ? Theme.accent.with-alpha(0.45) : Theme.text-secondary.with-alpha(0.35);
+                    stroke-width: 2px;
+                    fill: transparent;
+                }
+            }
+
+            for gain[i] in Equalizer.bands: VerticalLayout {
+                x: i * bands.band-width;
+                y: 0;
+                width: bands.band-width;
+                height: bands.height;
+
+                GainTrack {
+                    gain: gain;
+                    enabled: Equalizer.enabled;
+                    active: root.active == i;
+                    accessible-role: slider;
+                    accessible-label: Equalizer.band-labels[i] + " Hz";
+                    accessible-value: Gain.text(gain);
+                    accessible-action-increment => { Equalizer.set-band(i, gain + 1); }
+                    accessible-action-decrement => { Equalizer.set-band(i, gain - 1); }
+                }
+                Text {
+                    height: root.label-height;
+                    text: Equalizer.band-labels[i];
+                    font-size: 13px;
+                    color: root.active == i ? Theme.text : Theme.text-secondary;
+                    horizontal-alignment: center;
+                    vertical-alignment: bottom;
+                }
+            }
+
+            function band-at(x: length) -> int {
+                max(0, min(9, floor(x / bands.band-width)))
+            }
+            function set-at(x: length, y: length) {
+                root.active = bands.band-at(x);
+                Equalizer.set-band(root.active, Gain.from-fraction(y / bands.track-height));
+            }
+
+            TouchArea {
+                mouse-cursor: pointer;
+                height: bands.track-height;
+                y: 0;
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                        bands.set-at(self.mouse-x, self.mouse-y);
+                    } else if (event.kind == PointerEventKind.up) {
+                        root.active = -1;
+                    }
+                }
+                moved => { bands.set-at(self.mouse-x, self.mouse-y); }
+                double-clicked => { Equalizer.set-band(bands.band-at(self.mouse-x), 0); }
+            }
+        }
+    }
+
+    presets := PopupWindow {
+        x: presets-button.x;
+        y: presets-button.y + presets-button.height;
+        width: 240px;
+        height: 320px;
+
+        MenuSurface {
+            ListView {
+                for name[i] in Equalizer.presets: MenuRow {
+                    text: name;
+                    checked: name == Equalizer.preset-name;
+                    activated => {
+                        Equalizer.load-preset(i);
+                        presets.close();
+                    }
+                }
+            }
+        }
+    }
+
+    files := PopupWindow {
+        x: files-button.x + files-button.width - 220px;
+        y: files-button.y + files-button.height;
+        width: 220px;
+
+        MenuSurface {
+            VerticalLayout {
+                padding: 6px;
+
+                MenuRow {
+                    text: "Load preset file (.eqf)…";
+                    activated => { Equalizer.load-file(); }
+                }
+                MenuRow {
+                    text: "Save preset file (.eqf)…";
+                    activated => { Equalizer.save-file(); }
+                }
+            }
+        }
+    }
+}

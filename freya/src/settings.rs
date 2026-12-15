@@ -40,6 +40,8 @@ pub struct Settings {
     /// How large music from a server on another computer is fetched: "auto", "original",
     /// "high" or "normal" (see `stream_cache::set_quality`).
     pub stream_quality: String,
+    /// Selected audio output device name, or `None` for the system default.
+    pub audio_device: Option<String>,
     /// When Freya last looked, in seconds since 1970.
     pub last_update_check: Option<u64>,
     /// A version the user does not want offered again.
@@ -122,6 +124,7 @@ impl Default for Settings {
             close_minimizes: true,
             stream_cache_gb: None,
             stream_quality: "auto".to_owned(),
+            audio_device: None,
             last_update_check: None,
             skipped_update: None,
             lastfm_user: None,

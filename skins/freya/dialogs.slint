@@ -1,0 +1,2302 @@
+// Modal dialogs and forms: folders, backups, metadata editing, matching, servers, and updates.
+
+import { Playlist, Playlists, Library, App, Updates, Server, FoundServer, ArtistDraft, PictureChoice, MatchChoice, AlbumMatchDraft, AlbumMatchChoice, ArtistMatchDraft } from "@freya/v1.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Icons } from "theme.slint";
+import { Icon, LinkText, IconButton, TextButton, MenuSurface, FormField, FormTab, ChoiceButton } from "controls.slint";
+
+/// Asks for the address of a radio stream to play.
+export component StreamUrlForm inherits MenuSurface {
+    callback done();
+
+    function play() {
+        Playlist.add-url(input.text);
+        input.text = "";
+        root.done();
+    }
+
+    init => { input.focus(); }
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 8px;
+
+        Text {
+            text: "Play a stream";
+            font-size: 16px;
+            font-weight: 600;
+            color: Theme.text;
+        }
+        Text {
+            text: "The address of an internet radio stream, or of a station's .pls or .m3u file.";
+            font-size: 14px;
+            color: Theme.text-secondary;
+            wrap: word-wrap;
+        }
+        Rectangle {
+            height: 34px;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: input.has-focus ? Theme.accent : Theme.divider;
+            background: Theme.background;
+
+            input := TextInput {
+                x: 10px;
+                width: parent.width - 20px;
+                single-line: true;
+                color: Theme.text;
+                selection-background-color: Theme.selection;
+                selection-foreground-color: Theme.text;
+                vertical-alignment: center;
+                accessible-role: text-input;
+                accessible-label: "Stream address";
+                accepted => { root.play(); }
+            }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+
+            TextButton {
+                text: "Cancel";
+                clicked => { root.done(); }
+            }
+            TextButton {
+                text: "Play";
+                clicked => { root.play(); }
+            }
+        }
+    }
+}
+
+/// Changing a genre: its picture, wide picture and description. Kept in Freya; the tags are
+/// left as they are.
+export component GenreEditForm inherits MenuSurface {
+    callback closed();
+
+    property <string> description: Library.genre-draft.description;
+
+    function save() {
+        Library.save-genre(root.description);
+        root.closed();
+    }
+
+    public function cancel() {
+        Library.cancel-genre();
+        root.closed();
+    }
+
+    VerticalLayout {
+        padding: 24px;
+        spacing: 18px;
+
+        HorizontalLayout {
+            spacing: 12px;
+
+            Icon {
+                y: (parent.height - self.height) / 2;
+                width: 22px;
+                height: 22px;
+                data: Icons.pencil;
+                stroked: true;
+                color: Theme.text-secondary;
+            }
+            Text {
+                text: "Edit " + Library.genre-draft.name;
+                font-size: 22px;
+                font-weight: 700;
+                color: Theme.text;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            spacing: 6px;
+
+            Text {
+                text: "Description";
+                font-size: 14px;
+                color: Theme.text-secondary;
+            }
+            Rectangle {
+                height: 160px;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: genre-description.has-focus ? Theme.accent : Theme.divider;
+                background: Theme.background;
+                clip: true;
+
+                if genre-description.text == "": Text {
+                    x: 10px;
+                    y: 9px;
+                    text: "What it is";
+                    font-size: 14px;
+                    color: Theme.text-secondary;
+                }
+                genre-description := TextInput {
+                    x: 10px;
+                    y: 9px;
+                    width: parent.width - 20px;
+                    height: parent.height - 18px;
+                    text <=> root.description;
+                    font-size: 14px;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                    single-line: false;
+                }
+            }
+            Text {
+                text: "Empty, it is what the internet says of it.";
+                font-size: 13px;
+                color: Theme.text-secondary;
+            }
+        }
+        HorizontalLayout {
+            spacing: 24px;
+            alignment: start;
+
+            for kind in [
+                { name: "picture", text: "Picture", width: 120px, empty: "Its albums' covers" },
+                { name: "backdrop", text: "Wide picture", width: 213px, empty: "None" },
+            ]: genre-box := VerticalLayout {
+                property <image> shown: kind.name == "backdrop" ? Library.genre-draft.backdrop : Library.genre-draft.picture;
+
+                spacing: 8px;
+
+                Text {
+                    text: kind.text;
+                    font-size: 14px;
+                    color: Theme.text-secondary;
+                }
+                Rectangle {
+                    width: kind.width;
+                    height: 120px;
+                    background: Theme.background;
+                    border-width: 1px;
+                    border-color: Theme.divider;
+                    clip: true;
+
+                    if genre-box.shown.width > 0: Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: genre-box.shown;
+                        image-fit: cover;
+                    }
+                    if genre-box.shown.width == 0: Text {
+                        text: kind.empty;
+                        font-size: 13px;
+                        color: Theme.text-secondary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+
+                    TextButton {
+                        text: "Choose…";
+                        clicked => { Library.pick-genre-picture(kind.name); }
+                    }
+                    if genre-box.shown.width > 0: TextButton {
+                        text: "Remove";
+                        clicked => { Library.clear-genre-picture(kind.name); }
+                    }
+                }
+            }
+        }
+        if Library.genre-draft.error != "": Text {
+            text: Library.genre-draft.error;
+            font-size: 14px;
+            color: Theme.danger;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+
+            TextButton {
+                text: "Cancel";
+                clicked => { root.cancel(); }
+            }
+            TextButton {
+                text: "Save";
+                primary: true;
+                clicked => { root.save(); }
+            }
+        }
+    }
+}
+
+/// Changing a playlist: its name, description, picture and wide picture. Kept in Freya; the
+/// playlist's file holds its tracks only.
+export component PlaylistEditForm inherits MenuSurface {
+    callback closed();
+
+    property <string> name: Playlists.draft.name;
+    property <string> description: Playlists.draft.description;
+
+    function save() {
+        Playlists.save-edit(root.name, root.description);
+        if (Playlists.draft.error == "") {
+            root.closed();
+        }
+    }
+
+    public function cancel() {
+        Playlists.cancel-edit();
+        root.closed();
+    }
+
+    VerticalLayout {
+        padding: 24px;
+        spacing: 18px;
+
+        HorizontalLayout {
+            spacing: 12px;
+
+            Icon {
+                y: (parent.height - self.height) / 2;
+                width: 22px;
+                height: 22px;
+                data: Icons.pencil;
+                stroked: true;
+                color: Theme.text-secondary;
+            }
+            Text {
+                text: "Edit " + Playlists.draft.name;
+                font-size: 22px;
+                font-weight: 700;
+                color: Theme.text;
+                overflow: elide;
+            }
+        }
+        FormField {
+            label: "Name";
+            text <=> root.name;
+        }
+        VerticalLayout {
+            spacing: 6px;
+
+            Text {
+                text: "Description";
+                font-size: 14px;
+                color: Theme.text-secondary;
+            }
+            Rectangle {
+                height: 88px;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: description-input.has-focus ? Theme.accent : Theme.divider;
+                background: Theme.background;
+                clip: true;
+
+                if description-input.text == "": Text {
+                    x: 10px;
+                    y: 9px;
+                    text: "What it is for";
+                    font-size: 14px;
+                    color: Theme.text-secondary;
+                }
+                description-input := TextInput {
+                    x: 10px;
+                    y: 9px;
+                    width: parent.width - 20px;
+                    height: parent.height - 18px;
+                    text <=> root.description;
+                    font-size: 14px;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                    single-line: false;
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 24px;
+            alignment: start;
+
+            for kind in [
+                { name: "picture", text: "Picture", width: 120px, empty: "Its tracks' covers" },
+                { name: "backdrop", text: "Wide picture", width: 213px, empty: "None" },
+            ]: kind-box := VerticalLayout {
+                property <image> shown: kind.name == "backdrop" ? Playlists.draft.backdrop : Playlists.draft.picture;
+
+                spacing: 8px;
+
+                Text {
+                    text: kind.text;
+                    font-size: 14px;
+                    color: Theme.text-secondary;
+                }
+                Rectangle {
+                    width: kind.width;
+                    height: 120px;
+                    background: Theme.background;
+                    border-width: 1px;
+                    border-color: Theme.divider;
+                    clip: true;
+
+                    if kind-box.shown.width > 0: Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: kind-box.shown;
+                        image-fit: cover;
+                    }
+                    if kind-box.shown.width == 0: Text {
+                        text: kind.empty;
+                        font-size: 13px;
+                        color: Theme.text-secondary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+
+                    TextButton {
+                        text: "Choose…";
+                        clicked => { Playlists.pick-picture(kind.name); }
+                    }
+                    if kind-box.shown.width > 0: TextButton {
+                        text: "Remove";
+                        clicked => { Playlists.clear-picture(kind.name); }
+                    }
+                }
+            }
+        }
+        if Playlists.draft.error != "": Text {
+            text: Playlists.draft.error;
+            font-size: 14px;
+            color: Theme.danger;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+
+            TextButton {
+                text: "Cancel";
+                clicked => { root.cancel(); }
+            }
+            TextButton {
+                text: "Save";
+                primary: true;
+                clicked => { root.save(); }
+            }
+        }
+    }
+}
+
+/// The navigation down the left side.
+/// Looking for, and installing, an update to Freya.
+/// The library's folders, edited as in a dialog: nothing changes until Save, and then the
+/// library is read once.
+/// Backs up everything the server keeps into a folder on its computer, under a password if
+/// one is given.
+export component BackupForm inherits MenuSurface {
+    callback closed();
+
+    property <string> password;
+    property <string> again;
+    property <bool> mismatch: root.password != root.again;
+
+    init => { Server.size-backup(); }
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 14px;
+
+        VerticalLayout {
+            spacing: 4px;
+
+            Text {
+                text: "Back Up the Server";
+                font-size: 17px;
+                font-weight: 600;
+                color: Theme.text;
+            }
+            Text {
+                text: "Everything the server keeps goes in one file: the library, the pictures and covers, playlists, stations, settings, users and their passwords, and the server's certificate. Keep it somewhere safe."
+                    + (Server.backup-size != "" ? " About " + Server.backup-size + " before it is compressed." : "");
+                font-size: 14px;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+
+                Text {
+                    text: Server.backup-folder != "" ? Server.backup-folder : "No folder chosen";
+                    color: Server.backup-folder != "" ? Theme.text : Theme.text-secondary;
+                    overflow: elide;
+                }
+            }
+            TextButton {
+                text: "Choose folder…";
+                clicked => { Server.browse-for("backup"); }
+            }
+        }
+        FormField {
+            label: "Password (optional)";
+            password: true;
+            text <=> root.password;
+            hint: "With a password, the backup can only be restored with it. Forgotten, it cannot be restored at all.";
+        }
+        if root.password != "": FormField {
+            label: "Password again";
+            password: true;
+            text <=> root.again;
+        }
+        if Server.backup-error != "" || (root.password != "" && root.again != "" && root.mismatch): Text {
+            text: Server.backup-error != "" ? Server.backup-error : "The passwords differ.";
+            font-size: 14px;
+            color: Theme.danger;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+
+            TextButton {
+                text: "Cancel";
+                clicked => { root.closed(); }
+            }
+            if Server.backup-folder != "" && !(root.password != "" && root.mismatch): TextButton {
+                text: "Back up";
+                primary: true;
+                clicked => {
+                    Server.back-up(root.password);
+                    root.closed();
+                }
+            }
+        }
+    }
+}
+
+/// Restores a backup: the server takes it in as it starts again.
+export component RestoreForm inherits MenuSurface {
+    callback closed();
+
+    property <string> password;
+    // Checked, the server starts again with it: the dialog has done its work.
+    property <bool> checking: Server.restoring;
+    changed checking => {
+        if (!self.checking && Server.restore-error == "") {
+            root.closed();
+        }
+    }
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 14px;
+
+        VerticalLayout {
+            spacing: 4px;
+
+            Text {
+                text: "Restore a Backup";
+                font-size: 17px;
+                font-weight: 600;
+                color: Theme.text;
+            }
+            Text {
+                text: "Everything the server keeps becomes as it was in the backup, its users and passwords too, and the server starts again. What it has now is kept in a folder beside its own, until you take it away.";
+                font-size: 14px;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+        }
+        HorizontalLayout {
+            spacing: 10px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+
+                Text {
+                    text: Server.restore-file != "" ? Server.restore-file : "No backup chosen";
+                    color: Server.restore-file != "" ? Theme.text : Theme.text-secondary;
+                    overflow: elide;
+                }
+            }
+            TextButton {
+                text: "Choose backup…";
+                clicked => { Server.browse-for("restore"); }
+            }
+        }
+        if Server.restore-sealed: FormField {
+            label: "The backup's password";
+            password: true;
+            text <=> root.password;
+        }
+        if Server.restore-error != "": Text {
+            text: Server.restore-error;
+            font-size: 14px;
+            color: Theme.danger;
+            wrap: word-wrap;
+        }
+        if Server.restoring: Text {
+            text: "Checking the backup…";
+            font-size: 14px;
+            color: Theme.text-secondary;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+
+            TextButton {
+                text: "Cancel";
+                clicked => { root.closed(); }
+            }
+            if Server.restore-file != "" && !Server.restoring: TextButton {
+                text: "Restore and start again";
+                primary: true;
+                clicked => { Server.restore(root.password); }
+            }
+        }
+    }
+}
+
+/// Chooses a music folder among the server's, as the server sees them: the places to start
+/// from at the side, the folders where it is, and a path to type or paste.
+export component FolderBrowser inherits MenuSurface {
+    // The path field follows where the browser is, and is free to type in between.
+    property <string> shown: Server.browse-folder;
+    changed shown => { path.text = self.shown; }
+    init => { path.text = Server.browse-folder; }
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 14px;
+
+        VerticalLayout {
+            spacing: 4px;
+
+            Text {
+                text: Server.browse-purpose == "backup" ? "Where the Backup Goes"
+                    : Server.browse-purpose == "restore" ? "Choose a Backup"
+                    : Server.browse-purpose == "export" ? "Where the Export Goes"
+                    : Server.browse-purpose == "import" ? "Choose an Export"
+                    : "Add Folder";
+                font-size: 17px;
+                font-weight: 600;
+                color: Theme.text;
+            }
+            Text {
+                text: Platform.os == OperatingSystemType.windows
+                    ? "The folders on " + Server.name + ", as Freya Server sees them. Type \\\\computer to see the folders a computer shares."
+                    : "The folders on " + Server.name + ", as Freya Server sees them.";
+                font-size: 14px;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+        }
+        path := FormField {
+            placeholder: "A folder's path";
+            accepted => { Server.browse-path(self.text); }
+        }
+        HorizontalLayout {
+            height: 340px;
+            spacing: 12px;
+
+            // The places to start from.
+            Rectangle {
+                width: 230px;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Theme.divider;
+                clip: true;
+
+                ScrollView {
+                    VerticalLayout {
+                        padding: 4px;
+
+                        for place[i] in Server.browse-places: Rectangle {
+                            height: 36px;
+                            border-radius: 6px;
+                            background: place.chosen ? Theme.selection : place-touch.has-hover ? Theme.hover : transparent;
+                            accessible-role: button;
+                            accessible-label: place.name;
+                            accessible-item-selected: place.chosen;
+                            accessible-action-default => { Server.browse-place(i); }
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 10px;
+
+                                Icon {
+                                    width: 18px;
+                                    height: 18px;
+                                    y: (parent.height - self.height) / 2;
+                                    data: place.kind == "home" ? Icons.home : place.kind == "network" ? Icons.network : Icons.drive;
+                                    stroked: true;
+                                    color: place.chosen ? Theme.accent-text : Theme.text-secondary;
+                                }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: place.name;
+                                    color: Theme.text;
+                                    font-weight: place.chosen ? 600 : 400;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                            place-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { Server.browse-place(i); }
+                            }
+                        }
+                    }
+                }
+            }
+            // The folders where it is.
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Theme.divider;
+                clip: true;
+
+                if Server.browse-folders.length == 0: Text {
+                    x: 16px;
+                    width: parent.width - 32px;
+                    text: Server.browse-error != "" ? Server.browse-error : "No folders in it.";
+                    font-size: 14px;
+                    color: Server.browse-error != "" ? Theme.danger : Theme.text-secondary;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                ScrollView {
+                    VerticalLayout {
+                        padding: 4px;
+
+                        for name[i] in Server.browse-folders: Rectangle {
+                            height: 36px;
+                            border-radius: 6px;
+                            background: folder-touch.has-hover ? Theme.hover : transparent;
+                            accessible-role: button;
+                            accessible-label: name;
+                            accessible-action-default => { Server.browse-into(i); }
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 10px;
+
+                                Icon {
+                                    width: 18px;
+                                    height: 18px;
+                                    y: (parent.height - self.height) / 2;
+                                    data: Icons.folder;
+                                    stroked: true;
+                                    color: Theme.text-secondary;
+                                }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: name;
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                            folder-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { Server.browse-into(i); }
+                            }
+                        }
+                        // The backups in it, to restore one.
+                        for name[i] in Server.browse-purpose == "restore" || Server.browse-purpose == "import" ? Server.browse-backups : []: Rectangle {
+                            height: 36px;
+                            border-radius: 6px;
+                            background: backup-touch.has-hover ? Theme.hover : transparent;
+                            accessible-role: button;
+                            accessible-label: name;
+                            accessible-action-default => { Server.browse-choose-backup(i); }
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 10px;
+
+                                Icon {
+                                    width: 18px;
+                                    height: 18px;
+                                    y: (parent.height - self.height) / 2;
+                                    data: Icons.document;
+                                    stroked: true;
+                                    color: Theme.accent-text;
+                                }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: name;
+                                    color: Theme.text;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                            backup-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { Server.browse-choose-backup(i); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+
+            if Server.browse-has-parent: TextButton {
+                text: "Up";
+                clicked => { Server.browse-up(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            TextButton {
+                text: "Cancel";
+                clicked => { Server.browse-cancel(); }
+            }
+            if Server.browse-purpose == "music" && Server.browse-folder != "" && Server.browse-error == "": TextButton {
+                text: "Add this folder";
+                primary: true;
+                clicked => { Server.browse-add(); }
+            }
+            if Server.browse-purpose == "backup" && Server.browse-folder != "" && Server.browse-error == "": TextButton {
+                text: "Back up here";
+                primary: true;
+                clicked => { Server.browse-choose-folder(); }
+            }
+            if Server.browse-purpose == "export" && Server.browse-folder != "" && Server.browse-error == "": TextButton {
+                text: "Export here";
+                primary: true;
+                clicked => { Server.browse-choose-folder(); }
+            }
+        }
+    }
+}
+
+export component FoldersForm inherits MenuSurface {
+    callback closed();
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 14px;
+
+        VerticalLayout {
+            spacing: 4px;
+
+            Text {
+                text: "Library folders";
+                font-size: 17px;
+                font-weight: 600;
+                color: Theme.text;
+            }
+            Text {
+                text: "Freya lists the music in these folders by artist and album, and checks them for changes each time it starts. A folder taken out takes its tracks out of the library; what you played is remembered.";
+                font-size: 14px;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+        }
+
+        if Library.folders-draft.length == 0: Rectangle {
+            height: 56px;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: Theme.divider;
+
+            Text {
+                text: "No folders. Add the folder your music is in.";
+                font-size: 14px;
+                color: Theme.text-secondary;
+            }
+        }
+        if Library.folders-draft.length > 0: Rectangle {
+            height: min(Library.folders-draft.length, 6) * 44px;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: Theme.divider;
+            clip: true;
+
+            ScrollView {
+                VerticalLayout {
+                    for folder[i] in Library.folders-draft: Rectangle {
+                        height: 44px;
+                        background: Theme.surface;
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 6px;
+                            spacing: 10px;
+
+                            Icon {
+                                width: 18px;
+                                height: 18px;
+                                y: (parent.height - self.height) / 2;
+                                data: Icons.folder;
+                                stroked: true;
+                                color: Theme.text-secondary;
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: folder;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            IconButton {
+                                y: (parent.height - self.height) / 2;
+                                icon: Icons.close;
+                                stroked: true;
+                                size: 30px;
+                                label: "Take " + folder + " out of the library";
+                                tooltip: "Remove";
+                                clicked => { Library.remove-draft-folder(i); }
+                            }
+                        }
+                        if i < Library.folders-draft.length - 1: Rectangle {
+                            y: parent.height - 1px;
+                            height: 1px;
+                            background: Theme.divider;
+                        }
+                    }
+                }
+            }
+        }
+
+        if !Server.browsing: HorizontalLayout {
+            alignment: start;
+
+            TextButton {
+                text: "Add folder…";
+                // Among the server's folders, wherever it runs.
+                clicked => { Server.browse-start(); }
+            }
+        }
+
+        if !Server.browsing: HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+
+            TextButton {
+                text: "Cancel";
+                clicked => { root.closed(); }
+            }
+            TextButton {
+                text: "Save changes";
+                primary: true;
+                clicked => {
+                    Library.save-folders();
+                    root.closed();
+                }
+            }
+        }
+    }
+}
+
+/// A picture to choose, with where it is from and its size; ringed in the accent color when
+/// chosen.
+component PictureTile inherits VerticalLayout {
+    in property <PictureChoice> choice;
+    in property <length> tile-width;
+    in property <bool> wide;
+    callback clicked;
+
+    alignment: start;
+    spacing: 4px;
+    accessible-role: button;
+    accessible-label: choice.source + (choice.size == "" ? "" : ", " + choice.size);
+    accessible-checkable: true;
+    accessible-checked: choice.chosen;
+    accessible-action-default => { root.clicked(); }
+
+    Rectangle {
+        width: root.tile-width;
+        height: root.wide ? root.tile-width * 9 / 16 : root.tile-width;
+        border-radius: 6px;
+        clip: true;
+        background: touch.has-hover ? Theme.hover : Theme.background;
+
+        if root.choice.picture.width > 0: Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.choice.picture;
+            image-fit: cover;
+            image-rendering: smooth;
+        }
+        if root.choice.picture.width == 0: Icon {
+            width: 32px;
+            height: 32px;
+            data: Icons.close;
+            stroked: true;
+            color: Theme.text-secondary;
+        }
+        // Over the picture, so it shows on dark ones too.
+        if root.choice.chosen: Rectangle {
+            border-radius: 6px;
+            border-width: 3px;
+            border-color: Theme.accent;
+        }
+        if root.choice.chosen: Rectangle {
+            x: parent.width - self.width - 8px;
+            y: 8px;
+            width: 24px;
+            height: 24px;
+            border-radius: 12px;
+            background: Theme.accent;
+
+            Icon {
+                width: 16px;
+                height: 16px;
+                data: Icons.check;
+                stroked: true;
+                color: Theme.on-accent;
+            }
+        }
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+        }
+    }
+    Text {
+        width: root.tile-width;
+        text: root.choice.source;
+        font-size: 14px;
+        font-weight: root.choice.chosen ? 600 : 400;
+        color: Theme.text;
+        overflow: elide;
+    }
+    Text {
+        width: root.tile-width;
+        // Kept when empty, so the tiles of a row line up.
+        text: root.choice.size == "" ? " " : root.choice.size;
+        font-size: 13px;
+        color: Theme.text-secondary;
+        overflow: elide;
+    }
+}
+
+/// The pictures of one kind to choose from, "portrait" or "backdrop", with ways to give one.
+component PicturePage inherits VerticalLayout {
+    in property <string> kind;
+    in property <[PictureChoice]> choices;
+    in property <bool> wide;
+
+    property <bool> url-shown;
+    property <length> pad: 20px;
+    property <length> gap: 16px;
+    property <int> columns: root.wide ? 2 : max(2, floor((scroll.visible-width - 2 * root.pad + root.gap) / (150px + root.gap)));
+    property <length> tile-width: (scroll.visible-width - 2 * root.pad - (root.columns - 1) * root.gap) / root.columns;
+
+    HorizontalLayout {
+        padding: 14px;
+        padding-left: root.pad;
+        padding-right: root.pad;
+        spacing: 8px;
+        alignment: start;
+
+        LinkText {
+            text: "Choose an image…";
+            font-size: 14px;
+            font-weight: 600;
+            color: Theme.accent-text;
+            label: "Choose an image file";
+            clicked => { Library.pick-picture-file(root.kind); }
+        }
+        Text {
+            text: "·";
+            font-size: 14px;
+            color: Theme.text-secondary;
+        }
+        LinkText {
+            text: "Enter a URL";
+            font-size: 14px;
+            font-weight: 600;
+            color: Theme.accent-text;
+            label: "Enter the address of a picture";
+            clicked => { root.url-shown = !root.url-shown; }
+        }
+    }
+    if Library.finding-pictures: Text {
+        x: root.pad;
+        text: "Looking for more pictures on the internet…";
+        font-size: 13px;
+        color: Theme.text-secondary;
+    }
+    if root.url-shown: HorizontalLayout {
+        padding-left: root.pad;
+        padding-right: root.pad;
+        padding-bottom: 12px;
+        spacing: 8px;
+
+        url := FormField {
+            horizontal-stretch: 1;
+            placeholder: "https://…";
+            accepted => { Library.picture-from-url(root.kind, self.text); }
+        }
+        VerticalLayout {
+            alignment: end;
+
+            TextButton {
+                text: "Use";
+                clicked => { Library.picture-from-url(root.kind, url.text); }
+            }
+        }
+    }
+    if Library.picture-error != "": Text {
+        x: root.pad;
+        text: Library.picture-error;
+        font-size: 13px;
+        color: Theme.danger;
+        wrap: word-wrap;
+    }
+    Rectangle {
+        height: 1px;
+        background: Theme.divider;
+    }
+    scroll := ScrollView {
+        vertical-stretch: 1;
+
+        VerticalLayout {
+            padding: root.pad;
+            spacing: 22px;
+            alignment: start;
+
+            for line in ceil(root.choices.length / root.columns): HorizontalLayout {
+                spacing: root.gap;
+                alignment: start;
+
+                for column in root.columns: PictureTile {
+                    property <int> index: line * root.columns + column;
+
+                    visible: self.index < root.choices.length;
+                    tile-width: root.tile-width;
+                    wide: root.wide;
+                    choice: root.choices[self.index];
+                    clicked => { Library.choose-picture(root.kind, self.index); }
+                }
+            }
+        }
+    }
+}
+
+/// One artist MusicBrainz found, with what tells them apart; ringed when it is the match.
+component MatchRow inherits Rectangle {
+    in property <MatchChoice> choice;
+    in property <bool> chosen;
+    callback clicked;
+
+    height: 84px;
+    border-radius: 8px;
+    border-width: chosen ? 2px : 1px;
+    border-color: chosen ? Theme.accent : Theme.divider;
+    background: touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: choice.name + (choice.detail == "" ? "" : ", " + choice.detail) + (choice.facts == "" ? "" : ", " + choice.facts);
+    accessible-checkable: true;
+    accessible-checked: chosen;
+    accessible-action-default => { root.clicked(); }
+
+    HorizontalLayout {
+        padding: 10px;
+        spacing: 14px;
+
+        Rectangle {
+            width: 64px;
+            height: 64px;
+            border-radius: 6px;
+            clip: true;
+            background: Theme.background;
+
+            if root.choice.picture.width > 0: Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.choice.picture;
+                image-fit: cover;
+            }
+            if root.choice.picture.width == 0: Icon {
+                width: 28px;
+                height: 28px;
+                data: Icons.artist;
+                stroked: true;
+                color: Theme.text-secondary;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0;
+            alignment: center;
+            spacing: 3px;
+
+            Text {
+                text: root.choice.name;
+                font-size: 16px;
+                font-weight: 600;
+                color: Theme.text;
+                overflow: elide;
+            }
+            if root.choice.detail != "": Text {
+                text: root.choice.detail;
+                font-size: 14px;
+                color: Theme.text;
+                overflow: elide;
+            }
+            if root.choice.facts != "": Text {
+                text: root.choice.facts;
+                font-size: 13px;
+                color: Theme.text-secondary;
+                overflow: elide;
+            }
+        }
+        if root.chosen: VerticalLayout {
+            alignment: center;
+
+            Rectangle {
+                width: 24px;
+                height: 24px;
+                border-radius: 12px;
+                background: Theme.accent;
+
+                Icon {
+                    width: 16px;
+                    height: 16px;
+                    data: Icons.check;
+                    stroked: true;
+                    color: Theme.on-accent;
+                }
+            }
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// An album MusicBrainz found, with the artist who made it; ringed when it is the match.
+component AlbumMatchRow inherits Rectangle {
+    in property <AlbumMatchChoice> choice;
+    in property <bool> chosen;
+    callback clicked;
+
+    height: 84px;
+    border-radius: 8px;
+    border-width: chosen ? 2px : 1px;
+    border-color: chosen ? Theme.accent : Theme.divider;
+    background: touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: choice.title + ", " + choice.artist + (choice.detail == "" ? "" : ", " + choice.detail) + (choice.facts == "" ? "" : ", " + choice.facts);
+    accessible-checkable: true;
+    accessible-checked: chosen;
+    accessible-action-default => { root.clicked(); }
+
+    HorizontalLayout {
+        padding: 10px;
+        spacing: 14px;
+
+        Rectangle {
+            width: 64px;
+            height: 64px;
+            border-radius: 4px;
+            clip: true;
+            background: Theme.background;
+
+            if root.choice.picture.width > 0: Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.choice.picture;
+                image-fit: cover;
+            }
+            if root.choice.picture.width == 0: Icon {
+                width: 28px;
+                height: 28px;
+                data: Icons.note;
+                stroked: true;
+                color: Theme.text-secondary;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0;
+            alignment: center;
+            spacing: 3px;
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.choice.title;
+                    font-size: 16px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.choice.facts;
+                    font-size: 13px;
+                    color: Theme.text-secondary;
+                }
+            }
+            Text {
+                text: root.choice.artist;
+                font-size: 14px;
+                color: Theme.text;
+                overflow: elide;
+            }
+            if root.choice.detail != "": Text {
+                text: root.choice.detail;
+                font-size: 13px;
+                color: Theme.text-secondary;
+                overflow: elide;
+            }
+        }
+        if root.chosen: VerticalLayout {
+            alignment: center;
+
+            Rectangle {
+                width: 24px;
+                height: 24px;
+                border-radius: 12px;
+                background: Theme.accent;
+
+                Icon {
+                    width: 16px;
+                    height: 16px;
+                    data: Icons.check;
+                    stroked: true;
+                    color: Theme.on-accent;
+                }
+            }
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// Matching an artist to the one in MusicBrainz they are, among those of their name: so their
+/// pictures and biography are theirs.
+export component ArtistMatchForm inherits MenuSurface {
+    callback closed();
+
+    property <ArtistMatchDraft> draft: Library.artist-match;
+    /// The match chosen, kept on Save: an id, or empty for Freya's own.
+    property <string> picked: draft.mbid;
+    property <string> shown: picked != "" ? picked : draft.found-mbid;
+
+    public function cancel() {
+        Library.cancel-artist-match();
+        root.closed();
+    }
+
+    function save() {
+        Library.save-artist-match(root.picked);
+        root.closed();
+    }
+
+    VerticalLayout {
+        HorizontalLayout {
+            padding: 20px;
+            padding-right: 12px;
+            spacing: 12px;
+
+            Icon {
+                width: 22px;
+                height: 22px;
+                y: (parent.height - self.height) / 2;
+                data: Icons.search;
+                stroked: true;
+                color: Theme.text-secondary;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: "Fix Match: " + root.draft.artist;
+                font-size: 20px;
+                font-weight: 600;
+                color: Theme.text;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            IconButton {
+                icon: Icons.close;
+                stroked: true;
+                size: 32px;
+                label: "Close";
+                clicked => { root.cancel(); }
+            }
+        }
+        Rectangle {
+            height: 1px;
+            background: Theme.divider;
+        }
+        HorizontalLayout {
+            padding: 14px;
+            padding-left: 20px;
+            padding-right: 20px;
+            spacing: 8px;
+
+            search := FormField {
+                horizontal-stretch: 1;
+                label: "Name";
+                text: root.draft.artist;
+                accepted => { Library.find-matches(self.text); }
+            }
+            VerticalLayout {
+                alignment: end;
+
+                TextButton {
+                    text: "Search";
+                    clicked => { Library.find-matches(search.text); }
+                }
+            }
+        }
+        HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+            padding-bottom: 10px;
+            spacing: 8px;
+
+            Text {
+                horizontal-stretch: 1;
+                text: Library.match-error != "" ? Library.match-error
+                    : Library.finding-matches ? "Asking MusicBrainz…"
+                    : root.picked != "" ? "Matched by you: their pictures and biography are of this artist."
+                    : root.draft.found-mbid != "" ? "Matched by Freya, from the tags or the name. Choose another if it is someone else."
+                    : "Not matched yet: Freya matches by the name.";
+                font-size: 13px;
+                color: Library.match-error != "" ? Theme.danger : Theme.text-secondary;
+                wrap: word-wrap;
+            }
+            if root.picked != "": LinkText {
+                text: "Auto Match";
+                font-size: 13px;
+                font-weight: 600;
+                color: Theme.accent-text;
+                label: "Let Freya match this artist again";
+                clicked => { root.picked = ""; }
+            }
+        }
+        Rectangle {
+            height: 1px;
+            background: Theme.divider;
+        }
+        ScrollView {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 10px;
+                alignment: start;
+
+                for choice in Library.artist-matches: MatchRow {
+                    choice: choice;
+                    chosen: choice.mbid == root.shown;
+                    // Freya's own match is no choice of the user's.
+                    clicked => { root.picked = choice.mbid == root.draft.found-mbid ? "" : choice.mbid; }
+                }
+            }
+        }
+        Rectangle {
+            height: 1px;
+            background: Theme.divider;
+        }
+        HorizontalLayout {
+            padding: 14px;
+            padding-left: 20px;
+            padding-right: 20px;
+            spacing: 8px;
+            alignment: end;
+
+            TextButton {
+                text: "Cancel";
+                clicked => { root.cancel(); }
+            }
+            TextButton {
+                text: "Save";
+                primary: true;
+                clicked => { root.save(); }
+            }
+        }
+    }
+}
+
+/// Matching an album to the one in MusicBrainz it is, and so to the artist who made it: any
+/// of the same name too.
+export component AlbumMatchForm inherits MenuSurface {
+    callback closed();
+
+    property <AlbumMatchDraft> draft: Library.album-draft;
+    /// The match chosen, kept on Save: a release group, or empty to file it as its tags say.
+    property <string> picked: draft.release-group;
+
+    public function cancel() {
+        Library.cancel-album-match();
+        root.closed();
+    }
+
+    function save() {
+        Library.save-album-match(root.picked);
+        root.closed();
+    }
+
+    function search() {
+        Library.find-album-matches(title-field.text, artist-field.text);
+    }
+
+    VerticalLayout {
+        VerticalLayout {
+            padding: 20px;
+            padding-right: 12px;
+            spacing: 6px;
+
+            HorizontalLayout {
+                spacing: 12px;
+
+                Icon {
+                    width: 22px;
+                    height: 22px;
+                    y: (parent.height - self.height) / 2;
+                    data: Icons.search;
+                    stroked: true;
+                    color: Theme.text-secondary;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: "Fix Match";
+                    font-size: 20px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                }
+                IconButton {
+                    icon: Icons.close;
+                    stroked: true;
+                    size: 32px;
+                    label: "Close";
+                    clicked => { root.cancel(); }
+                }
+            }
+            if root.draft.folder != "": Text {
+                text: "Location: " + root.draft.folder;
+                font-size: 14px;
+                color: Theme.text-secondary;
+                overflow: elide;
+            }
+        }
+        Rectangle {
+            height: 1px;
+            background: Theme.divider;
+        }
+        HorizontalLayout {
+            padding: 14px;
+            padding-left: 20px;
+            padding-right: 20px;
+            spacing: 12px;
+
+            title-field := FormField {
+                horizontal-stretch: 1;
+                label: "Title";
+                text: root.draft.title;
+                accepted => { root.search(); }
+            }
+            artist-field := FormField {
+                horizontal-stretch: 1;
+                label: "Artist";
+                text: root.draft.artist;
+                accepted => { root.search(); }
+            }
+            VerticalLayout {
+                alignment: end;
+
+                TextButton {
+                    text: "Search";
+                    clicked => { root.search(); }
+                }
+            }
+        }
+        HorizontalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+            padding-bottom: 10px;
+            spacing: 8px;
+
+            Text {
+                horizontal-stretch: 1;
+                text: Library.album-match-error != "" ? Library.album-match-error
+                    : Library.finding-album-matches ? "Asking MusicBrainz…"
+                    : root.picked != "" ? "Matched by you: filed under the artist who made it."
+                    : "Filed as its tags say. Choose the album it is to file it under the artist who made it.";
+                font-size: 13px;
+                color: Library.album-match-error != "" ? Theme.danger : Theme.text-secondary;
+                wrap: word-wrap;
+            }
+            if root.picked != "": LinkText {
+                text: "Auto Match";
+                font-size: 13px;
+                font-weight: 600;
+                color: Theme.accent-text;
+                label: "File the album as its tags say again";
+                clicked => { root.picked = ""; }
+            }
+        }
+        Rectangle {
+            height: 1px;
+            background: Theme.divider;
+        }
+        ScrollView {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 10px;
+                alignment: start;
+
+                for choice in Library.album-matches: AlbumMatchRow {
+                    choice: choice;
+                    chosen: choice.release-group == root.picked;
+                    clicked => { root.picked = choice.release-group; }
+                }
+            }
+        }
+        Rectangle {
+            height: 1px;
+            background: Theme.divider;
+        }
+        HorizontalLayout {
+            padding: 14px;
+            padding-left: 20px;
+            padding-right: 20px;
+            spacing: 8px;
+            alignment: end;
+
+            TextButton {
+                text: "Cancel";
+                clicked => { root.cancel(); }
+            }
+            TextButton {
+                text: "Save";
+                primary: true;
+                clicked => { root.save(); }
+            }
+        }
+    }
+}
+
+/// Changing an artist: the name shown and sorted by, their MusicBrainz id and biography. What
+/// is left empty goes back to the tags' and the internet's.
+export component ArtistEditForm inherits MenuSurface {
+    callback closed();
+
+    /// The page shown: "general", "picture" or "background".
+    in-out property <string> tab: "general";
+    property <ArtistDraft> draft: Library.artist-draft;
+    property <string> name: draft.name;
+    property <string> sort-name: draft.sort-name;
+    property <string> mbid: draft.mbid;
+    property <string> biography: draft.biography;
+    property <string> header: draft.header;
+
+    function save() {
+        Library.save-artist(root.name, root.sort-name, root.mbid, root.biography, root.header);
+        root.closed();
+    }
+
+    public function cancel() {
+        Library.cancel-artist();
+        root.closed();
+    }
+
+
+
+    VerticalLayout {
+        HorizontalLayout {
+            padding: 20px;
+            padding-right: 12px;
+            spacing: 12px;
+
+            Icon {
+                width: 22px;
+                height: 22px;
+                y: (parent.height - self.height) / 2;
+                data: Icons.pencil;
+                stroked: true;
+                color: Theme.text-secondary;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: "Edit " + Library.artist-page.name;
+                font-size: 20px;
+                font-weight: 600;
+                color: Theme.text;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            IconButton {
+                icon: Icons.close;
+                stroked: true;
+                size: 32px;
+                label: "Close";
+                clicked => { root.cancel(); }
+            }
+        }
+        Rectangle {
+            height: 1px;
+            background: Theme.divider;
+        }
+        HorizontalLayout {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                width: 190px;
+                padding: 10px;
+                spacing: 2px;
+                alignment: start;
+
+                FormTab {
+                    text: "General";
+                    icon: Icons.queue;
+                    selected: root.tab == "general";
+                    clicked => { root.tab = "general"; }
+                }
+                FormTab {
+                    text: "Picture";
+                    icon: Icons.artist;
+                    selected: root.tab == "picture";
+                    clicked => { root.tab = "picture"; }
+                }
+                FormTab {
+                    text: "Background";
+                    icon: Icons.picture;
+                    selected: root.tab == "background";
+                    clicked => { root.tab = "background"; }
+                }
+            }
+            Rectangle {
+                width: 1px;
+                background: Theme.divider;
+            }
+            if root.tab == "picture": PicturePage {
+                horizontal-stretch: 1;
+                kind: "portrait";
+                choices: Library.portrait-choices;
+            }
+            if root.tab == "background": PicturePage {
+                horizontal-stretch: 1;
+                kind: "backdrop";
+                choices: Library.backdrop-choices;
+                wide: true;
+            }
+            if root.tab == "general": ScrollView {
+                horizontal-stretch: 1;
+
+                VerticalLayout {
+                    padding: 20px;
+                    spacing: 18px;
+
+                    Text {
+                        text: "Kept in Freya: your music's files and tags are not changed. What you leave empty is what the tags and the internet say.";
+                        font-size: 14px;
+                        color: Theme.text-secondary;
+                        wrap: word-wrap;
+                    }
+                    FormField {
+                        label: "Name";
+                        placeholder: root.draft.artist;
+                        text <=> root.name;
+                    }
+                    FormField {
+                        label: "Sort name";
+                        placeholder: root.name != "" ? root.name : root.draft.artist;
+                        hint: "Artists are ordered by this: \"Beatles, The\".";
+                        text <=> root.sort-name;
+                    }
+                    VerticalLayout {
+                        spacing: 6px;
+
+                        Text {
+                            text: "Top of the page";
+                            font-size: 14px;
+                            font-weight: 600;
+                            color: Theme.text-secondary;
+                        }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            alignment: start;
+
+                            ChoiceButton {
+                                text: "Automatic";
+                                selected: root.header == "auto";
+                                clicked => { root.header = "auto"; }
+                            }
+                            ChoiceButton {
+                                text: "Wide picture";
+                                selected: root.header == "wide";
+                                clicked => { root.header = "wide"; }
+                            }
+                            ChoiceButton {
+                                text: "Picture";
+                                selected: root.header == "picture";
+                                clicked => { root.header = "picture"; }
+                            }
+                        }
+                        Text {
+                            text: "Automatic shows their wide picture when they have one, else their picture beside their name.";
+                            font-size: 13px;
+                            color: Theme.text-secondary;
+                            wrap: word-wrap;
+                        }
+                    }
+                    FormField {
+                        label: "MusicBrainz ID";
+                        placeholder: root.draft.found-mbid != "" ? root.draft.found-mbid : "Found from the name";
+                        hint: "Which artist fanart.tv's pictures are of. Set it when the one found is someone else.";
+                        text <=> root.mbid;
+                    }
+                    VerticalLayout {
+                        spacing: 6px;
+
+                        Text {
+                            text: "Biography";
+                            font-size: 14px;
+                            font-weight: 600;
+                            color: Theme.text-secondary;
+                        }
+                        Rectangle {
+                            height: 200px;
+                            border-radius: 6px;
+                            border-width: 1px;
+                            border-color: biography-input.has-focus ? Theme.accent : Theme.divider;
+                            background: Theme.background;
+                            clip: true;
+
+                            if biography-input.text == "": Text {
+                                x: 10px;
+                                y: 9px;
+                                text: "No biography";
+                                font-size: 14px;
+                                color: Theme.text-secondary;
+                            }
+                            ScrollView {
+                                VerticalLayout {
+                                    padding: 9px;
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+
+                                    biography-input := TextInput {
+                                        text <=> root.biography;
+                                        single-line: false;
+                                        wrap: word-wrap;
+                                        font-size: 14px;
+                                        color: Theme.text;
+                                        selection-background-color: Theme.selection;
+                                        selection-foreground-color: Theme.text;
+                                        accessible-role: text-input;
+                                        accessible-label: "Biography";
+                                    }
+                                }
+                            }
+                        }
+                        Text {
+                            text: root.draft.biography-from != ""
+                                ? "From " + root.draft.biography-from + ". Change it to make it yours: it is then shown in its place, and the internet is not asked for it again. Empty, " + root.draft.biography-from + "'s is shown."
+                                : "Yours, shown in place of what Wikipedia and Last.fm say. Empty, theirs is shown again.";
+                            font-size: 13px;
+                            color: Theme.text-secondary;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle {
+            height: 1px;
+            background: Theme.divider;
+        }
+        HorizontalLayout {
+            padding: 14px;
+            padding-left: 20px;
+            padding-right: 20px;
+            spacing: 8px;
+            alignment: end;
+
+            TextButton {
+                text: "Cancel";
+                clicked => { root.cancel(); }
+            }
+            TextButton {
+                text: "Save changes";
+                primary: true;
+                clicked => { root.save(); }
+            }
+        }
+    }
+}
+
+/// Choosing an album's cover: its own, its editions' and fanart.tv's, or the user's.
+export component AlbumCoverForm inherits MenuSurface {
+    callback closed();
+
+    function save() {
+        Library.save-cover();
+        root.closed();
+    }
+
+    public function cancel() {
+        Library.cancel-cover();
+        root.closed();
+    }
+
+    VerticalLayout {
+        HorizontalLayout {
+            padding: 20px;
+            padding-right: 12px;
+            spacing: 12px;
+
+            Icon {
+                width: 22px;
+                height: 22px;
+                y: (parent.height - self.height) / 2;
+                data: Icons.picture;
+                stroked: true;
+                color: Theme.text-secondary;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: "Cover of " + Library.album-page.title;
+                font-size: 20px;
+                font-weight: 600;
+                color: Theme.text;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            IconButton {
+                icon: Icons.close;
+                stroked: true;
+                size: 32px;
+                label: "Close";
+                clicked => { root.cancel(); }
+            }
+        }
+        Rectangle {
+            height: 1px;
+            background: Theme.divider;
+        }
+        PicturePage {
+            vertical-stretch: 1;
+            kind: "cover";
+            choices: Library.cover-choices;
+        }
+        Rectangle {
+            height: 1px;
+            background: Theme.divider;
+        }
+        HorizontalLayout {
+            padding: 14px;
+            padding-left: 20px;
+            padding-right: 20px;
+            spacing: 8px;
+            alignment: end;
+
+            TextButton {
+                text: "Cancel";
+                clicked => { root.cancel(); }
+            }
+            TextButton {
+                text: "Save changes";
+                primary: true;
+                clicked => { root.save(); }
+            }
+        }
+    }
+}
+
+/// Asks for the user's personal fanart.tv API key, or takes it away.
+export component FanartKeyForm inherits MenuSurface {
+    callback closed();
+
+    function save() {
+        if (input.text != "") {
+            Library.set-fanart-key(input.text);
+            root.closed();
+        }
+    }
+
+    init => { input.focus(); }
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 14px;
+
+        VerticalLayout {
+            spacing: 4px;
+
+            Text {
+                text: "fanart.tv API key";
+                font-size: 17px;
+                font-weight: 600;
+                color: Theme.text;
+            }
+            Text {
+                text: "With your personal key, the top of an artist's page shows a wide picture of them from fanart.tv. The key is free with a fanart.tv account. fanart.tv is told the artists' MusicBrainz ids; MusicBrainz is told the names of artists whose tags lack them.";
+                font-size: 14px;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: start;
+
+                Text {
+                    text: "Get a personal API key at fanart.tv";
+                    font-size: 14px;
+                    font-weight: 600;
+                    color: Theme.accent-text;
+
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { App.open-link("fanart-key"); }
+                    }
+                }
+            }
+        }
+        Rectangle {
+            height: 34px;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: input.has-focus ? Theme.accent : Theme.divider;
+            background: Theme.background;
+
+            if input.text == "": Text {
+                x: 10px;
+                height: parent.height;
+                text: Library.fanart-key == "" ? "Personal API key" : "A key is saved; paste another to replace it";
+                font-size: 14px;
+                color: Theme.text-secondary;
+                vertical-alignment: center;
+            }
+            input := TextInput {
+                x: 10px;
+                width: parent.width - 20px;
+                height: parent.height;
+                input-type: password;
+                single-line: true;
+                font-size: 14px;
+                color: Theme.text;
+                selection-background-color: Theme.selection;
+                selection-foreground-color: Theme.text;
+                vertical-alignment: center;
+                accessible-role: text-input;
+                accessible-label: "fanart.tv personal API key";
+                accepted => { root.save(); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+
+            if Library.fanart-key != "": TextButton {
+                text: "Remove key";
+                clicked => {
+                    Library.set-fanart-key("");
+                    root.closed();
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            TextButton {
+                text: "Cancel";
+                clicked => { root.closed(); }
+            }
+            TextButton {
+                text: "Save";
+                primary: true;
+                clicked => { root.save(); }
+            }
+        }
+    }
+}
+
+export component UpdateForm inherits MenuSurface {
+    callback closed();
+
+    property <string> state: Updates.state;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+
+        Text {
+            text: state == "checking" ? "Looking for updates…"
+                : state == "up-to-date" ? "Freya is up to date"
+                : state == "available" ? "Freya " + Updates.version + " is available"
+                : state == "downloading" ? "Downloading Freya " + Updates.version + "…"
+                : state == "installed" ? "Restarting into Freya " + Updates.version + "…"
+                : state == "failed" ? "The update did not work"
+                : "Updates";
+            font-size: 16px;
+            font-weight: 600;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+        Text {
+            text: state == "up-to-date" ? "Version " + Updates.current-version + " is the newest."
+                : state == "available" ? "You have " + Updates.current-version + "." + (Updates.can-install ? "" : " Download the new version from its release page.")
+                : state == "failed" ? Updates.error
+                : "";
+            visible: self.text != "";
+            font-size: 14px;
+            color: state == "failed" ? Theme.danger : Theme.text-secondary;
+            wrap: word-wrap;
+        }
+        if state == "available" && Updates.notes != "": Rectangle {
+            height: 180px;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: Theme.divider;
+
+            ScrollView {
+                VerticalLayout {
+                    padding: 10px;
+
+                    Text {
+                        text: Updates.notes;
+                        font-size: 14px;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+        if state == "downloading": Rectangle {
+            height: 6px;
+            border-radius: 3px;
+            background: Theme.track;
+
+            Rectangle {
+                x: 0;
+                width: parent.width * max(0, min(1, Updates.progress));
+                border-radius: 3px;
+                background: Theme.accent;
+            }
+        }
+        if state == "available": HorizontalLayout {
+            spacing: 8px;
+
+            TextButton {
+                text: "Skip this version";
+                clicked => {
+                    Updates.skip();
+                    root.closed();
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            TextButton {
+                text: "Later";
+                clicked => {
+                    Updates.later();
+                    root.closed();
+                }
+            }
+            TextButton {
+                text: Updates.can-install ? "Install and Restart" : "Download";
+                primary: true;
+                clicked => {
+                    Updates.install();
+                    if (!Updates.can-install) {
+                        root.closed();
+                    }
+                }
+            }
+        }
+        if state == "checking" || state == "up-to-date" || state == "failed" || state == "idle": HorizontalLayout {
+            alignment: end;
+
+            TextButton {
+                text: "Close";
+                clicked => { root.closed(); }
+            }
+        }
+    }
+}
+
+/// A page of settings with a large title, using the view's width, and scrolling.
+/// A server found on the network, to log in to.
+component FoundServerView inherits Rectangle {
+    in property <FoundServer> entry;
+    callback clicked();
+
+    border-radius: 8px;
+    background: touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.entry.name;
+    accessible-action-default => { root.clicked(); }
+
+    VerticalLayout {
+        padding: 8px;
+        spacing: 2px;
+
+        Text {
+            text: root.entry.name + "  ·  " + root.entry.address;
+            font-size: 15px;
+            font-weight: 600;
+            color: Theme.text;
+            overflow: elide;
+        }
+        Text {
+            text: root.entry.fingerprint;
+            font-size: 13px;
+            color: Theme.text-secondary;
+            wrap: word-wrap;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// Finds servers on the network, or takes one's name or address, and logs in to the one
+/// chosen, after showing its certificate's fingerprint.
+export component ServerForm inherits MenuSurface {
+    /// Whether it can be closed without a server: not in the welcome view.
+    in property <bool> cancellable: true;
+    callback closed();
+
+    property <string> typed;
+    property <string> code;
+    /// Closed once the library is the server logged in to.
+    property <string> address: Server.address;
+    changed address => { root.closed(); }
+
+    init => { Server.find(); }
+
+    // One column for both steps, each part shown by its own `if`: a block of them under one
+    // `if` would measure text that wraps as one line, and lose the padding below.
+    VerticalLayout {
+        padding: 24px;
+        spacing: 14px;
+
+        VerticalLayout {
+            spacing: 4px;
+
+            Text {
+                text: !Server.logging-in ? (root.cancellable ? "Servers on your network" : "Another computer")
+                    : !Server.login-verified ? "Verify " + Server.login-name
+                    : Server.login-kind == "adopt" ? "Set up " + Server.login-name
+                    : Server.login-kind == "join" ? "Join " + Server.login-name
+                    : "Sign in to " + Server.login-name;
+                font-size: 17px;
+                font-weight: 600;
+                color: Theme.text;
+            }
+            Text {
+                text: !Server.logging-in ? "Pick a server on your network, or enter its hostname or IP address."
+                    : !Server.login-verified
+                    ? "Enter the connection code shown in Freya Server's menu under Show Connection Code, or your invite code."
+                    : Server.login-kind == "adopt" ? "This server has no owner yet. Create your username and password in your browser to claim it."
+                    : Server.login-kind == "join" ? "You were invited as " + Server.login-user + ". Choose your password in your browser to finish joining."
+                    : "Sign in with your account on this server.";
+                font-size: 14px;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+        }
+
+        // Finding a server.
+        if !Server.logging-in && Server.finding: Text {
+            text: "Looking for servers…";
+            font-size: 14px;
+            color: Theme.text-secondary;
+        }
+        if !Server.logging-in && !Server.finding && Server.found.length == 0: Text {
+            text: "No other servers found on your network.";
+            font-size: 14px;
+            color: Theme.text-secondary;
+        }
+        for server[i] in Server.logging-in ? [] : Server.found: FoundServerView {
+            entry: server;
+            clicked => { Server.choose-found(i); }
+        }
+        if !Server.logging-in: FormField {
+            label: "Name or address";
+            placeholder: "mini.local or 192.168.1.20";
+            text <=> root.typed;
+            accepted => { Server.choose-address(root.typed); }
+        }
+
+        // Logging in to it.
+        if Server.logging-in && !Server.login-verified: FormField {
+            label: "Connection code";
+            placeholder: "K7Q2M-9XD4T";
+            text <=> root.code;
+            accepted => { Server.verify-code(root.code); }
+        }
+        if Server.logging-in && Server.login-verified: Text {
+            text: Server.login-waiting
+                ? (Server.login-kind == "log-in"
+                    ? "Finish signing in on the browser page that opened. Freya will connect automatically."
+                    : "Finish setting up your account in the browser window that opened. Freya will connect automatically.")
+                : (Server.login-kind == "log-in"
+                    ? "Opens in your browser so your password manager can fill in your username and password."
+                    : "Opens a secure page in your browser so your password manager can save your credentials.");
+            font-size: 14px;
+            color: Theme.text-secondary;
+            wrap: word-wrap;
+        }
+
+        if Server.login-error != "": Text {
+            text: Server.login-error;
+            font-size: 14px;
+            color: Theme.danger;
+            wrap: word-wrap;
+        }
+
+        if !Server.logging-in: HorizontalLayout {
+            spacing: 8px;
+
+            TextButton {
+                text: "Look again";
+                clicked => { Server.find(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if root.cancellable: TextButton {
+                text: "Cancel";
+                clicked => { root.closed(); }
+            }
+            TextButton {
+                text: Server.login-busy ? "Connecting…" : "Connect";
+                primary: root.typed != "" || (!Server.here && root.cancellable);
+                clicked => { Server.choose-address(root.typed); }
+            }
+        }
+        if Server.logging-in: HorizontalLayout {
+            spacing: 8px;
+
+            TextButton {
+                text: "Back";
+                clicked => { Server.cancel-login(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if !Server.login-verified: TextButton {
+                text: Server.login-busy ? "Checking…" : "Continue";
+                primary: true;
+                clicked => { Server.verify-code(root.code); }
+            }
+            if Server.login-verified: TextButton {
+                text: Server.login-waiting ? "Open Browser Again"
+                    : Server.login-kind == "adopt" ? "Set Up in Browser…"
+                    : Server.login-kind == "join" ? "Join in Browser…"
+                    : "Sign In in Browser…";
+                primary: !Server.login-waiting;
+                clicked => { Server.log-in(); }
+            }
+        }
+    }
+}

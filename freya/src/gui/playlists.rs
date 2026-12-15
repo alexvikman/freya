@@ -3,6 +3,7 @@
 //! `Playlist`.
 
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, SystemTime};
 
 use freya_media::Entry;
@@ -22,6 +23,11 @@ pub struct SavedPlaylist {
     created: Option<SystemTime>,
 }
 
+type Reloaded = (
+    u64,
+    freya_protocol::ApiResult<Vec<freya_protocol::SavedPlaylist>>,
+);
+
 pub struct Playlists {
     /// The server that keeps them; without one, they are kept only while Freya runs.
     server: Option<Arc<dyn Server>>,
@@ -29,6 +35,9 @@ pub struct Playlists {
     list: Vec<SavedPlaylist>,
     /// Goes up with every change, so the skin's rows are only rebuilt after one.
     version: u64,
+    /// Reloads asked of the server off the UI thread; newer requests supersede older ones.
+    reloaded: (Sender<Reloaded>, Receiver<Reloaded>),
+    reload_gen: u64,
 }
 
 impl Playlists {
@@ -38,6 +47,8 @@ impl Playlists {
             server: None,
             list: Vec::new(),
             version: 0,
+            reloaded: channel(),
+            reload_gen: 0,
         }
     }
 
@@ -49,16 +60,39 @@ impl Playlists {
         saved: freya_protocol::ApiResult<Vec<freya_protocol::SavedPlaylist>>,
     ) {
         self.server = Some(server);
+        self.reload_gen += 1;
         self.keep(saved);
     }
 
-    /// Reads the playlists from the server again: another client changed them.
+    /// Reads the playlists from the server again off the UI thread: another client changed them.
     pub fn reload(&mut self) {
-        let Some(server) = &self.server else {
+        let Some(server) = self.server.clone() else {
             return;
         };
-        let saved = server.playlists();
-        self.keep(saved);
+        self.reload_gen += 1;
+        let generation = self.reload_gen;
+        let tx = self.reloaded.0.clone();
+        std::thread::Builder::new()
+            .name("freya-playlists-reload".into())
+            .spawn(move || {
+                let _ = tx.send((generation, server.playlists()));
+            })
+            .ok();
+    }
+
+    /// Applies any reloaded playlists that arrived from the server.
+    pub fn poll(&mut self) -> bool {
+        let mut latest = None;
+        while let Ok((generation, saved)) = self.reloaded.1.try_recv() {
+            if generation == self.reload_gen {
+                latest = Some(saved);
+            }
+        }
+        if let Some(saved) = latest {
+            self.keep(saved);
+            return true;
+        }
+        false
     }
 
     fn keep(&mut self, saved: freya_protocol::ApiResult<Vec<freya_protocol::SavedPlaylist>>) {

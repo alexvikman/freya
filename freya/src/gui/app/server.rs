@@ -96,10 +96,14 @@ impl App {
         self.server.choose_this_computer();
     }
 
-    /// Looks every few seconds whether Freya Server answers on this computer, for the welcome
-    /// view, while no server is chosen.
+    /// Looks every few seconds whether Freya Server answers on this computer, off the UI thread,
+    /// for the welcome view, while no server is chosen.
     pub(super) fn look_for_server_here(&mut self) {
-        if self.settings.server.is_some() {
+        while let Ok(here) = self.here_rx.1.try_recv() {
+            self.server_here = here;
+            self.here_checking = false;
+        }
+        if self.settings.server.is_some() || self.here_checking {
             return;
         }
         if self
@@ -107,7 +111,17 @@ impl App {
             .is_none_or(|at| at.elapsed() >= LOOK_HERE_EVERY)
         {
             self.here_looked = Some(Instant::now());
-            self.server_here = crate::gui::server_here();
+            self.here_checking = true;
+            let tx = self.here_rx.0.clone();
+            if std::thread::Builder::new()
+                .name("freya-server-here".into())
+                .spawn(move || {
+                    let _ = tx.send(crate::gui::server_here());
+                })
+                .is_err()
+            {
+                self.here_checking = false;
+            }
         }
     }
 

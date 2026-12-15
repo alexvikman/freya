@@ -204,23 +204,30 @@ pub fn player_values(
     track: Option<&Arc<TrackInfo>>,
     playlist: &Playlist,
     volume: f32,
+    connecting: bool,
+    pending_title: Option<&str>,
 ) -> Vec<(&'static str, Value)> {
     let track = status.track.as_ref().or(track);
-    let playing = status.state != PlaybackState::Stopped;
+    let playing = !connecting && status.state != PlaybackState::Stopped;
     let entry = playlist.current_entry();
-    // Stopped, the entry Play would start; with none, nothing, not the track played last.
-    let (title, artist, album) = match (track, entry) {
-        (Some(t), _) if playing => (
-            t.title.clone().unwrap_or_else(|| t.display_title()),
-            t.artist.clone().unwrap_or_default(),
-            t.album.clone().unwrap_or_default(),
-        ),
-        (_, Some(e)) => (
-            e.title.clone().unwrap_or_else(|| e.display_title()),
-            e.artist.clone().unwrap_or_default(),
-            e.album.clone().unwrap_or_default(),
-        ),
-        _ => (String::new(), String::new(), String::new()),
+    // Connecting shows the requested station/track immediately. Stopped shows the entry Play
+    // would start; with none, nothing, not the track played last.
+    let (title, artist, album) = if let Some(name) = pending_title {
+        (name.to_owned(), String::new(), String::new())
+    } else {
+        match (track, entry) {
+            (Some(t), _) if playing => (
+                t.title.clone().unwrap_or_else(|| t.display_title()),
+                t.artist.clone().unwrap_or_default(),
+                t.album.clone().unwrap_or_default(),
+            ),
+            (_, Some(e)) => (
+                e.title.clone().unwrap_or_else(|| e.display_title()),
+                e.artist.clone().unwrap_or_default(),
+                e.album.clone().unwrap_or_default(),
+            ),
+            _ => (String::new(), String::new(), String::new()),
+        }
     };
     let length = track.and_then(|t| t.duration).filter(|_| playing);
     let position = if playing {
@@ -229,13 +236,20 @@ pub fn player_values(
     } else {
         Duration::ZERO
     };
-    let state = match status.state {
-        PlaybackState::Stopped => "stopped",
-        PlaybackState::Playing => "playing",
-        PlaybackState::Paused => "paused",
+    let state = if connecting {
+        "stopped"
+    } else {
+        match status.state {
+            PlaybackState::Stopped => "stopped",
+            PlaybackState::Playing => "playing",
+            PlaybackState::Paused => "paused",
+        }
     };
     let remaining = length.map_or(Duration::ZERO, |l| l.saturating_sub(position));
-    let live = playing && track.is_some_and(|t| freya_audio::is_url(&t.path.to_string_lossy()));
+    let entry_is_url = entry.is_some_and(|e| freya_audio::is_url(&e.path.to_string_lossy()));
+    let live = pending_title.is_some()
+        || (connecting && entry_is_url)
+        || (playing && track.is_some_and(|t| freya_audio::is_url(&t.path.to_string_lossy())));
     vec![
         ("title", string(title)),
         ("artist", string(artist)),
@@ -269,7 +283,10 @@ pub fn player_values(
         ),
         ("volume", Value::Number(f64::from(volume))),
         ("live", Value::Bool(live)),
-        ("buffering", Value::Bool(playing && status.buffering)),
+        (
+            "buffering",
+            Value::Bool(connecting || (playing && status.buffering)),
+        ),
     ]
 }
 

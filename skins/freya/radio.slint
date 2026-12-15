@@ -1,0 +1,1118 @@
+// Internet radio: Browse shelves, tag filters, station search, saved stations, and add/edit form.
+
+import { Player, PlaybackState, Radio, App, Server, StationRow, DirectoryStationRow, RadioShelfRow, RadioTagRow, RadioTagGroup } from "@freya/v1.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Page, Theme, Icons } from "theme.slint";
+import { Icon, LinkText, IconButton, TextButton, MenuSurface, FormField, PageTab, StepButton } from "controls.slint";
+
+/// How a stream sounds, as a small badge: "Hi-Res", "Lossless", "320 kbps".
+component QualityBadge inherits Rectangle {
+    in property <string> text;
+    /// Over a tile's picture, where it needs a background of its own.
+    in property <bool> raised;
+
+    property <bool> lossless: root.text == "Hi-Res" || root.text == "Lossless";
+
+    height: 20px;
+    width: label.preferred-width + 12px;
+    border-radius: 4px;
+    border-width: root.raised ? 0 : 1px;
+    border-color: root.lossless ? Theme.accent : Theme.divider;
+    background: root.raised ? (root.lossless ? Theme.accent : #000000a6) : transparent;
+
+    label := Text {
+        text: root.text;
+        font-size: 12px;
+        font-weight: 600;
+        color: root.raised ? (root.lossless ? Theme.on-accent : #ffffff) : root.lossless ? Theme.accent-text : Theme.text-secondary;
+    }
+}
+
+/// A saved radio station in the radio view.
+component StationRowView inherits Rectangle {
+    in property <StationRow> entry;
+    in property <int> index;
+    callback edit(int, string, string);
+
+    property <bool> confirming-remove: false;
+
+    height: 60px;
+    border-radius: 8px;
+    background: touch.has-hover ? Theme.hover : transparent;
+    accessible-role: list-item;
+    accessible-label: entry.name + (entry.playing ? ", playing" : "");
+    accessible-action-default => { Radio.play(root.index); }
+
+    // Below the buttons, so they get their own clicks.
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.confirming-remove = false;
+            Radio.play(root.index);
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 12px;
+        spacing: 14px;
+
+        VerticalLayout {
+            alignment: center;
+
+            Rectangle {
+                width: 40px;
+                height: 40px;
+                border-radius: 8px;
+                clip: true;
+                background: Theme.surface;
+                border-width: root.entry.playing ? 1.5px : 1px;
+                border-color: root.entry.playing ? Theme.accent : Theme.divider;
+
+                if root.entry.logo.width > 0: Image {
+                    width: parent.width - 6px;
+                    height: parent.height - 6px;
+                    source: root.entry.logo;
+                    image-fit: contain;
+                }
+                if root.entry.logo.width == 0: Icon {
+                    width: 20px;
+                    height: 20px;
+                    data: Icons.radio;
+                    stroked: true;
+                    color: root.entry.playing ? Theme.accent-text : Theme.text-secondary;
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: root.entry.name;
+                color: root.entry.playing ? Theme.accent-text : Theme.text;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.entry.detail != "" ? root.entry.detail : root.entry.address;
+                font-size: 13px;
+                color: Theme.text-secondary;
+                overflow: elide;
+            }
+        }
+        if root.entry.playing: Text {
+            text: Player.buffering && Player.state == PlaybackState.stopped ? "Connecting…" : "Playing";
+            font-size: 13px;
+            font-weight: 600;
+            color: Theme.accent-text;
+            vertical-alignment: center;
+        }
+        if root.entry.quality != "": VerticalLayout {
+            alignment: center;
+
+            QualityBadge {
+                text: root.entry.quality;
+            }
+        }
+        if Server.admin && !root.confirming-remove: HorizontalLayout {
+            spacing: 2px;
+
+            VerticalLayout {
+                alignment: center;
+
+                IconButton {
+                    icon: Icons.pencil;
+                    stroked: true;
+                    size: 32px;
+                    label: "Edit " + root.entry.name;
+                    tooltip: "Edit station";
+                    clicked => { root.edit(root.index, root.entry.name, root.entry.url); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+
+                IconButton {
+                    icon: Icons.trash;
+                    stroked: true;
+                    size: 32px;
+                    label: "Remove " + root.entry.name;
+                    tooltip: "Remove station";
+                    clicked => { root.confirming-remove = true; }
+                }
+            }
+        }
+        if Server.admin && root.confirming-remove: HorizontalLayout {
+            spacing: 6px;
+
+            VerticalLayout {
+                alignment: center;
+
+                TextButton {
+                    text: "Cancel";
+                    clicked => { root.confirming-remove = false; }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+
+                TextButton {
+                    text: "Remove";
+                    danger: true;
+                    clicked => {
+                        root.confirming-remove = false;
+                        Radio.remove(root.index);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A tag to look for stations by; one looked for shows a cross, and a click on either looks
+/// for it, or no longer.
+component TagChip inherits Rectangle {
+    in property <RadioTagRow> tag;
+
+    height: 30px;
+    width: label.preferred-width + (root.tag.chosen ? 40px : 24px);
+    border-radius: 15px;
+    border-width: root.tag.chosen ? 0 : 1px;
+    border-color: Theme.divider;
+    background: root.tag.chosen ? Theme.text : touch.has-hover ? Theme.pressed : (Theme.surface);
+    accessible-role: button;
+    accessible-label: root.tag.chosen ? root.tag.name + ", looked for" : root.tag.name + ", " + root.tag.stations + " stations";
+    accessible-checked: root.tag.chosen;
+    accessible-action-default => { Radio.toggle-tag(root.tag.id); }
+
+    label := Text {
+        x: 12px;
+        text: root.tag.name;
+        font-size: 13px;
+        font-weight: 600;
+        color: root.tag.chosen ? Theme.background : Theme.text;
+    }
+    if root.tag.chosen: Icon {
+        x: parent.width - 24px;
+        width: 12px;
+        height: 12px;
+        data: Icons.close;
+        stroked: true;
+        color: Theme.background;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Radio.toggle-tag(root.tag.id); }
+    }
+}
+
+/// The radio directory's tags of one kind, in a row that scrolls sideways with explicit
+/// left/right stepper controls and a soft edge fade when it overflows.
+component TagGroupRow inherits Rectangle {
+    in property <RadioTagGroup> group;
+    in property <bool> show-label: true;
+    /// Background color to fade overflowing chips into.
+    in property <color> fade-to: Theme.background;
+
+    property <bool> overflows: chips.preferred-width > flick.width + 1px;
+    property <bool> can-left: flick.content-x < -1px;
+    property <bool> can-right: -flick.content-x + flick.width < chips.preferred-width - 1px;
+
+    height: 30px;
+    horizontal-stretch: 1;
+
+    HorizontalLayout {
+        spacing: 10px;
+
+        if root.show-label: Text {
+            width: 78px;
+            text: root.group.title;
+            font-size: 13px;
+            font-weight: 600;
+            color: Theme.text-secondary;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            clip: true;
+
+            flick := Flickable {
+                width: 100%;
+                height: 100%;
+                content-width: chips.preferred-width;
+                content-height: self.height;
+
+                chips := HorizontalLayout {
+                    spacing: 8px;
+
+                    for tag in root.group.tags: TagChip {
+                        tag: tag;
+                    }
+                }
+            }
+            if root.can-left: Rectangle {
+                x: 0;
+                width: 24px;
+                height: 100%;
+                background: @linear-gradient(90deg, root.fade-to 0%, transparent 100%);
+            }
+            if root.can-right: Rectangle {
+                x: parent.width - self.width;
+                width: 28px;
+                height: 100%;
+                background: @linear-gradient(90deg, transparent 0%, root.fade-to 100%);
+            }
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            visible: root.overflows;
+
+            VerticalLayout {
+                alignment: center;
+
+                StepButton {
+                    forward: false;
+                    enabled: root.can-left;
+                    label: "Scroll " + root.group.title + " left";
+                    clicked => {
+                        flick.content-x = min(0px, flick.content-x + 240px);
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+
+                StepButton {
+                    forward: true;
+                    enabled: root.can-right;
+                    label: "Scroll " + root.group.title + " right";
+                    clicked => {
+                        flick.content-x = max(flick.width - chips.preferred-width, flick.content-x - 240px);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A station of the radio directory's first page; a click plays it.
+component StationTile inherits Rectangle {
+    in property <DirectoryStationRow> entry;
+    in property <int> index;
+    in property <length> size;
+
+    width: root.size;
+    accessible-role: list-item;
+    accessible-label: root.entry.name + (root.entry.playing ? ", playing" : "") + (root.entry.quality == "" ? "" : ", " + root.entry.quality);
+    accessible-action-default => { Radio.play-found(root.index); }
+
+    // Below the save button, so it gets its own clicks.
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Radio.play-found(root.index); }
+    }
+
+    VerticalLayout {
+        alignment: start;
+        spacing: 3px;
+
+        Rectangle {
+            width: root.size;
+            height: root.size * 0.64;
+            border-radius: 10px;
+            clip: true;
+            background: touch.has-hover ? Theme.hover : (Theme.surface);
+            border-width: root.entry.playing ? 2px : 1px;
+            border-color: root.entry.playing ? Theme.accent : Theme.divider;
+
+            if root.entry.logo.width > 0: Image {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: min(parent.width, parent.height) - 26px;
+                height: self.width;
+                source: root.entry.logo;
+                image-fit: contain;
+            }
+            if root.entry.logo.width == 0: Icon {
+                width: 32px;
+                height: 32px;
+                data: Icons.radio;
+                stroked: true;
+                color: root.entry.playing ? Theme.accent-text : Theme.text-secondary;
+            }
+            if root.entry.quality == "Hi-Res" || root.entry.quality == "Lossless": QualityBadge {
+                x: 8px;
+                y: 8px;
+                text: root.entry.quality;
+                raised: true;
+            }
+            if root.entry.playing && Player.buffering && Player.state == PlaybackState.stopped: Rectangle {
+                x: 8px;
+                y: parent.height - self.height - 8px;
+                height: 22px;
+                width: connecting-label.preferred-width + 14px;
+                border-radius: 11px;
+                background: #000000bf;
+
+                connecting-label := Text {
+                    text: "Connecting…";
+                    font-size: 11px;
+                    font-weight: 600;
+                    color: #ffffff;
+                }
+            }
+            if touch.has-hover && !root.entry.playing: Rectangle {
+                x: 8px;
+                y: parent.height - self.height - 8px;
+                width: 28px;
+                height: 28px;
+                border-radius: 14px;
+                background: Theme.accent;
+
+                Icon {
+                    x: 8px;
+                    y: 7px;
+                    width: 14px;
+                    height: 14px;
+                    data: Icons.play;
+                    color: Theme.on-accent;
+                }
+            }
+            if Server.admin && (touch.has-hover || root.entry.saved): Rectangle {
+                x: parent.width - self.width - 8px;
+                y: 8px;
+                width: 28px;
+                height: 28px;
+                border-radius: 14px;
+                background: #000000a6;
+
+                Icon {
+                    width: 15px;
+                    height: 15px;
+                    data: root.entry.saved ? Icons.check : Icons.plus;
+                    stroked: true;
+                    color: root.entry.saved ? Theme.accent : #ffffff;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { Radio.save-found(root.index); }
+                }
+            }
+        }
+        Rectangle { height: 4px; }
+        Text {
+            text: root.entry.name;
+            font-size: 14px;
+            font-weight: 600;
+            color: root.entry.playing ? Theme.accent-text : Theme.text;
+            overflow: elide;
+        }
+        Text {
+            text: root.entry.detail;
+            font-size: 13px;
+            color: Theme.text-secondary;
+            overflow: elide;
+        }
+    }
+}
+
+/// One shelf of stations on Radio's Browse home, with left/right paging so every station on
+/// the shelf is reachable even when only a few fit across the window.
+component StationShelf inherits VerticalLayout {
+    in property <RadioShelfRow> shelf;
+    in property <int> shelf-index;
+    in property <length> tile-size;
+    in property <length> gap;
+    in property <int> fit;
+
+    property <int> offset: 0;
+    property <int> max-offset: max(0, root.shelf.count - root.fit);
+    property <int> clamped: min(root.offset, root.max-offset);
+    property <int> shown: min(max(0, root.shelf.count - root.clamped), root.fit);
+
+    spacing: 12px;
+
+    HorizontalLayout {
+        spacing: 10px;
+
+        Text {
+            text: root.shelf.title;
+            font-size: 19px;
+            font-weight: 700;
+            color: Theme.text;
+            vertical-alignment: center;
+        }
+        Rectangle { horizontal-stretch: 1; }
+        if root.shelf.tagged: VerticalLayout {
+            alignment: center;
+
+            LinkText {
+                text: "Show all";
+                label: "Show all of " + root.shelf.title;
+                font-size: 14px;
+                color: Theme.accent-text;
+                clicked => { Radio.show-shelf(root.shelf-index); }
+            }
+        }
+        if root.shelf.count > root.fit: HorizontalLayout {
+            spacing: 4px;
+
+            VerticalLayout {
+                alignment: center;
+
+                StepButton {
+                    forward: false;
+                    enabled: root.clamped > 0;
+                    label: "Previous " + root.shelf.title + " stations";
+                    clicked => { root.offset = max(0, root.clamped - root.fit); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+
+                StepButton {
+                    forward: true;
+                    enabled: root.clamped < root.max-offset;
+                    label: "More " + root.shelf.title + " stations";
+                    clicked => { root.offset = min(root.max-offset, root.clamped + root.fit); }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: root.gap;
+        alignment: start;
+
+        for i in root.shown: StationTile {
+            size: root.tile-size;
+            index: root.shelf.first + root.clamped + i;
+            entry: Radio.found[root.shelf.first + root.clamped + i];
+        }
+    }
+}
+
+/// A station the directory found; a click plays it.
+component DirectoryStationView inherits Rectangle {
+    in property <DirectoryStationRow> entry;
+    in property <int> index;
+
+    height: 60px;
+    border-radius: 8px;
+    background: touch.has-hover ? Theme.hover : transparent;
+    accessible-role: list-item;
+    accessible-label: root.entry.name + (root.entry.playing ? ", playing" : "") + (root.entry.quality == "" ? "" : ", " + root.entry.quality);
+    accessible-action-default => { Radio.play-found(root.index); }
+
+    // Below the button, so it gets its own clicks.
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Radio.play-found(root.index); }
+    }
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 12px;
+        spacing: 14px;
+
+        VerticalLayout {
+            alignment: center;
+
+            Rectangle {
+                width: 40px;
+                height: 40px;
+                border-radius: 8px;
+                clip: true;
+                background: Theme.surface;
+                border-width: root.entry.playing ? 1.5px : 1px;
+                border-color: root.entry.playing ? Theme.accent : Theme.divider;
+
+                if root.entry.logo.width > 0: Image {
+                    width: parent.width - 6px;
+                    height: parent.height - 6px;
+                    source: root.entry.logo;
+                    image-fit: contain;
+                }
+                if root.entry.logo.width == 0: Icon {
+                    width: 20px;
+                    height: 20px;
+                    data: Icons.radio;
+                    stroked: true;
+                    color: root.entry.playing ? Theme.accent-text : Theme.text-secondary;
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: root.entry.name;
+                color: root.entry.playing ? Theme.accent-text : Theme.text;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.entry.detail;
+                font-size: 13px;
+                color: Theme.text-secondary;
+                overflow: elide;
+            }
+        }
+        if root.entry.playing: Text {
+            text: Player.buffering && Player.state == PlaybackState.stopped ? "Connecting…" : "Playing";
+            font-size: 13px;
+            font-weight: 600;
+            color: Theme.accent-text;
+            vertical-alignment: center;
+        }
+        if root.entry.quality != "": VerticalLayout {
+            alignment: center;
+
+            QualityBadge {
+                text: root.entry.quality;
+            }
+        }
+        if Server.admin: IconButton {
+            icon: root.entry.saved ? Icons.check : Icons.plus;
+            stroked: true;
+            size: 32px;
+            label: root.entry.saved ? "Remove " + root.entry.name + " from the server's stations" : "Save " + root.entry.name + " to the server's stations";
+            tooltip: root.entry.saved ? "Saved: click to remove" : "Save station";
+            clicked => { Radio.save-found(root.index); }
+        }
+    }
+}
+
+/// Looks for stations in the radio directory by words, as they are typed.
+component RadioSearchField inherits Rectangle {
+    forward-focus: input;
+
+    public function focus-field() {
+        input.focus();
+    }
+
+    height: 34px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.divider;
+    background: Theme.surface;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 4px;
+        spacing: 8px;
+
+        Icon {
+            width: 16px;
+            height: 16px;
+            y: (parent.height - self.height) / 2;
+            data: Icons.search;
+            stroked: true;
+            color: Theme.text-secondary;
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+
+            if input.text == "": Text {
+                width: 100%;
+                text: "Search stations";
+                color: Theme.text-secondary;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            input := TextInput {
+                width: 100%;
+                text: Radio.query;
+                single-line: true;
+                color: Theme.text;
+                selection-background-color: Theme.selection;
+                selection-foreground-color: Theme.text;
+                vertical-alignment: center;
+                accessible-role: text-input;
+                accessible-label: "Search stations";
+                edited => { Radio.find(self.text); }
+            }
+        }
+        if input.text != "": IconButton {
+            icon: Icons.close;
+            stroked: true;
+            size: 26px;
+            label: "Clear search";
+            clicked => {
+                input.text = "";
+                Radio.find("");
+                input.focus();
+            }
+        }
+    }
+}
+
+/// Compact pill button that toggles the expandable radio filter panel.
+component FilterToggleButton inherits Rectangle {
+    in property <bool> open;
+    in property <int> active-count;
+    callback clicked;
+
+    height: 34px;
+    width: label.preferred-width + 44px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: root.open || root.active-count > 0 ? Theme.accent : Theme.divider;
+    background: root.open ? Theme.selection : touch.has-hover ? Theme.hover : (Theme.surface);
+    accessible-role: button;
+    accessible-label: "Filters";
+    accessible-checkable: true;
+    accessible-checked: root.open;
+    accessible-action-default => { root.clicked(); }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 6px;
+
+        VerticalLayout {
+            alignment: center;
+
+            Icon {
+                width: 15px;
+                height: 15px;
+                data: Icons.sliders;
+                stroked: true;
+                color: root.open || root.active-count > 0 ? Theme.accent-text : Theme.text-secondary;
+            }
+        }
+        label := Text {
+            text: root.active-count > 0 ? "Filters (" + root.active-count + ")" : "Filters";
+            font-size: 13px;
+            font-weight: 600;
+            color: root.open || root.active-count > 0 ? Theme.accent-text : Theme.text;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// Radio: the server's directory of stations, browsed content-first by curated shelves with a
+/// compact quick-pick row and collapsible filter panel; and the stations the server keeps.
+export component RadioView inherits Rectangle {
+    callback add-station();
+    callback edit-station(int, string, string);
+    /// "browse" or "saved".
+    in-out property <string> tab: "browse";
+    /// Incremented by the window on Cmd/Ctrl+F while Radio is shown.
+    in property <int> focus-search-tick: 0;
+    changed focus-search-tick => {
+        root.tab = "browse";
+        radio-search.focus-field();
+    }
+
+    property <bool> filters-open: false;
+    property <length> tile: 176px;
+    property <length> gap: 16px;
+    /// The space beside its content in a wide window (see `Page`).
+    property <length> beside: Page.beside(root.width - 48px, Page.widest);
+    property <int> fit: max(1, floor((self.width - 48px - 2 * self.beside + self.gap) / (self.tile + self.gap)));
+    property <int> restores: App.restores;
+    init => { root.restore-scroll(); }
+    changed restores => { root.restore-scroll(); }
+
+    // Back and forward: how far down the saved stations are scrolled, and scrolling them back
+    // there.
+    function restore-scroll() {
+        if (App.restore-view == "radio") {
+            stations.content-y = -App.restore-scroll;
+        }
+        App.scroll = -stations.content-y;
+    }
+
+    VerticalLayout {
+        VerticalLayout {
+            height: 76px;
+            padding-left: 24px + root.beside;
+            padding-right: 24px + root.beside;
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: "Radio";
+                font-size: 28px;
+                font-weight: 800;
+                color: Theme.text;
+                overflow: elide;
+            }
+            if Radio.summary != "": Text {
+                text: Radio.summary;
+                font-size: 13px;
+                color: Theme.text-secondary;
+                overflow: elide;
+            }
+        }
+        HorizontalLayout {
+            height: 48px;
+            padding-left: 24px + root.beside;
+            padding-right: 24px + root.beside;
+            spacing: 22px;
+
+            VerticalLayout {
+                alignment: end;
+
+                PageTab {
+                    text: "Browse";
+                    selected: root.tab == "browse";
+                    clicked => { root.tab = "browse"; }
+                }
+            }
+            VerticalLayout {
+                alignment: end;
+
+                PageTab {
+                    text: Radio.stations.length == 0 ? "Saved" : "Saved (" + Radio.stations.length + ")";
+                    selected: root.tab == "saved";
+                    clicked => { root.tab = "saved"; }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            HorizontalLayout {
+                spacing: 8px;
+                visible: root.tab == "browse";
+
+                VerticalLayout {
+                    alignment: center;
+
+                    radio-search := RadioSearchField {
+                        width: root.tab == "browse" ? 240px : 0px;
+                    }
+                }
+                if root.tab == "browse" && Radio.tags.length > 0: VerticalLayout {
+                    alignment: center;
+
+                    FilterToggleButton {
+                        open: root.filters-open;
+                        active-count: Radio.chosen.length;
+                        clicked => { root.filters-open = !root.filters-open; }
+                    }
+                }
+            }
+            if root.tab == "saved" && Server.admin: VerticalLayout {
+                alignment: center;
+
+                TextButton {
+                    text: "Add station…";
+                    clicked => { root.add-station(); }
+                }
+            }
+        }
+        Rectangle {
+            height: 1px;
+            background: Theme.divider;
+        }
+        Rectangle {
+            vertical-stretch: 1;
+
+            // The stations the server keeps.
+            stations := ListView {
+                width: 100%;
+                height: 100%;
+                visible: root.tab == "saved";
+                changed content-y => { App.scroll = -self.content-y; }
+
+                for station[i] in Radio.stations: StationRowView {
+                    x: 8px + root.beside;
+                    width: root.width - 16px - 2 * root.beside;
+                    entry: station;
+                    index: i;
+                    edit(idx, name, url) => { root.edit-station(idx, name, url); }
+                }
+            }
+            if root.tab == "saved" && Radio.stations.length == 0: VerticalLayout {
+                alignment: center;
+                spacing: 6px;
+
+                Text {
+                    text: "No saved stations";
+                    font-size: 16px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: Server.admin
+                        ? "Save stations from Browse or add a stream address."
+                        : "Stations saved by an admin show here.";
+                    font-size: 14px;
+                    color: Theme.text-secondary;
+                    horizontal-alignment: center;
+                }
+                if Server.admin: HorizontalLayout {
+                    alignment: center;
+                    padding-top: 8px;
+
+                    TextButton {
+                        text: "Add station…";
+                        clicked => { root.add-station(); }
+                    }
+                }
+            }
+
+            // The directory's first page: quick genre strip + collapsible filters, then shelves
+            // immediately above the fold.
+            first-page := ScrollView {
+                width: 100%;
+                height: 100%;
+                visible: root.tab == "browse" && Radio.total < 0;
+
+                VerticalLayout {
+                    width: first-page.visible-width;
+                    alignment: start;
+                    padding: 20px;
+                    padding-left: 24px + root.beside;
+                    padding-right: 24px + root.beside;
+                    spacing: 24px;
+
+                    if Radio.directory == "loading" || Radio.directory == "failed" || Radio.directory == "off": Rectangle {
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: Theme.divider;
+                        background: Theme.dark ? #1b1e22 : #f6f8fa;
+
+                        VerticalLayout {
+                            padding: 12px;
+
+                            Text {
+                                text: Radio.directory == "loading"
+                                    ? "Fetching stations from Radio Browser. Until then, here are Freya's picks."
+                                    : Radio.directory == "failed"
+                                    ? "Could not reach Radio Browser; retrying later. Showing Freya's picks."
+                                    : "Radio Browser is turned off in Settings › Library. Showing Freya's picks.";
+                                font-size: 13px;
+                                color: Theme.text-secondary;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    // Compact 1-row quick genre/quality strip when the full filter panel is closed.
+                    if !root.filters-open && Radio.tags.length > 0: HorizontalLayout {
+                        spacing: 0px;
+                        height: 30px;
+
+                        for group in Radio.tags: HorizontalLayout {
+                            spacing: 0px;
+                            horizontal-stretch: group.kind == "genre" ? 1 : 0;
+
+                            if group.kind == "quality": HorizontalLayout {
+                                spacing: 8px;
+                                padding-right: 8px;
+
+                                for tag in group.tags: TagChip {
+                                    tag: tag;
+                                }
+                            }
+                            if group.kind == "genre": TagGroupRow {
+                                group: group;
+                                show-label: false;
+                            }
+                        }
+                    }
+
+                    // Full 6-category filter drawer when expanded.
+                    if root.filters-open && Radio.tags.length > 0: Rectangle {
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Theme.divider;
+                        background: Theme.surface-subtle;
+
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 10px;
+
+                            for group in Radio.tags: TagGroupRow {
+                                group: group;
+                                fade-to: Theme.surface-subtle;
+                            }
+                        }
+                    }
+
+                    for shelf[s] in Radio.shelves: StationShelf {
+                        shelf: shelf;
+                        shelf-index: s;
+                        tile-size: root.tile;
+                        gap: root.gap;
+                        fit: root.fit;
+                    }
+                }
+            }
+
+            // What the words and tags looked for found.
+            VerticalLayout {
+                width: 100%;
+                height: 100%;
+                visible: root.tab == "browse" && Radio.total >= 0;
+
+                VerticalLayout {
+                    padding-left: 24px + root.beside;
+                    padding-right: 24px + root.beside;
+                    padding-top: 14px;
+                    padding-bottom: 12px;
+                    spacing: 12px;
+
+                    HorizontalLayout {
+                        height: 30px;
+                        spacing: 8px;
+
+                        for tag in Radio.chosen: TagChip {
+                            tag: tag;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+
+                            LinkText {
+                                text: "Back to Browse";
+                                label: "Back to Browse";
+                                font-size: 13px;
+                                color: Theme.accent-text;
+                                clicked => {
+                                    root.filters-open = false;
+                                    Radio.clear-find();
+                                }
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Text {
+                            text: Radio.searching && Radio.found.length == 0 ? "Searching…"
+                                : Radio.total == 1 ? "1 station" : Radio.total + " stations";
+                            font-size: 13px;
+                            color: Theme.text-secondary;
+                            vertical-alignment: center;
+                        }
+                    }
+                    if root.filters-open && Radio.tags.length > 0: Rectangle {
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Theme.divider;
+                        background: Theme.surface-subtle;
+
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+
+                            for group in Radio.tags: TagGroupRow {
+                                group: group;
+                                fade-to: Theme.surface-subtle;
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    height: 1px;
+                    background: Theme.divider;
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+
+                    found := ListView {
+                        width: 100%;
+                        height: 100%;
+                        // More of them as the end comes near.
+                        changed content-y => {
+                            if (-self.content-y + self.visible-height > self.content-height - 600px) {
+                                Radio.more();
+                            }
+                        }
+
+                        for station[i] in Radio.found: DirectoryStationView {
+                            x: 8px + root.beside;
+                            width: root.width - 16px - 2 * root.beside;
+                            entry: station;
+                            index: i;
+                        }
+                    }
+                    if !Radio.searching && Radio.total == 0: Text {
+                        text: "No stations match";
+                        font-size: 15px;
+                        color: Theme.text-secondary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Asks for a station's name and address, either adding a new one or editing an existing one.
+export component AddStationForm inherits MenuSurface {
+    in property <int> editing-index: -1;
+    in property <string> initial-name;
+    in property <string> initial-url;
+    callback done();
+
+    function save() {
+        if (root.editing-index >= 0) {
+            Radio.edit(root.editing-index, name.text, address.text);
+        } else {
+            Radio.add(name.text, address.text);
+        }
+        // Freya answers at once: an error stays in Radio.error and the form stays open.
+        if (Radio.error == "") {
+            name.text = "";
+            address.text = "";
+            root.done();
+        }
+    }
+
+    init => {
+        name.text = root.initial-name;
+        address.text = root.initial-url;
+        address.focus-field();
+    }
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+
+        Text {
+            text: root.editing-index >= 0 ? "Edit station" : "Add station";
+            font-size: 16px;
+            font-weight: 600;
+            color: Theme.text;
+        }
+        address := FormField {
+            label: "Address";
+            placeholder: "Stream URL, or .pls / .m3u playlist";
+            accepted => { name.focus-field(); }
+        }
+        name := FormField {
+            label: "Name";
+            placeholder: "Optional";
+            accepted => { root.save(); }
+        }
+        if Radio.error != "": Text {
+            text: Radio.error;
+            font-size: 13px;
+            color: Theme.danger;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+
+            TextButton {
+                text: "Cancel";
+                clicked => { root.done(); }
+            }
+            TextButton {
+                text: root.editing-index >= 0 ? "Save" : "Add";
+                primary: true;
+                clicked => { root.save(); }
+            }
+        }
+    }
+}

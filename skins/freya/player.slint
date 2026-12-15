@@ -1,0 +1,268 @@
+// Bottom player bar: current track/station, transport controls, seek slider, and volume.
+
+import { Player, Playlist, Library, PlaybackState } from "@freya/v1.slint";
+import { Theme, Icons } from "theme.slint";
+import { Icon, LinkText, IconButton, MuteButton, Slider } from "controls.slint";
+
+/// The bar along the bottom: what plays, the transport and position, the volume, and the
+/// buttons for the visualizer and equalizer views.
+export component PlayerBar inherits Rectangle {
+    /// The view shown, so its button can show as on.
+    in property <string> view;
+    /// Show `view`, or go back from it when it is already shown.
+    callback toggle-view(string);
+    /// Fill the screen with the visualizer.
+    callback full-screen();
+
+    property <bool> connecting: Player.buffering && Player.state == PlaybackState.stopped;
+
+    /// The cover opens the track's album; for a track outside the library, the visualizer.
+    function open-cover() {
+        if (Library.playing-known) {
+            Library.open-playing-album();
+        } else {
+            root.toggle-view("visualizer");
+        }
+    }
+
+    height: 88px;
+    // On the window's base, as the toolbar is.
+    background: transparent;
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 20px;
+
+        // What plays. Same preferred width and stretch as the volume side, so the transport
+        // stays in the middle.
+        HorizontalLayout {
+            min-width: 160px;
+            preferred-width: 240px;
+            horizontal-stretch: 1;
+            spacing: 12px;
+
+            VerticalLayout {
+                alignment: center;
+
+                Rectangle {
+                    width: 56px;
+                    height: 56px;
+                    border-radius: 6px;
+                    clip: true;
+                    background: Theme.background;
+                    accessible-role: button;
+                    accessible-label: Library.playing-known ? "Show the album" : "Show the visualizer";
+                    accessible-action-default => { root.open-cover(); }
+
+                    if Player.has-cover: Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: Player.cover;
+                        image-fit: cover;
+                    }
+                    if !Player.has-cover: Icon {
+                        width: 28px;
+                        height: 28px;
+                        data: Player.live ? Icons.radio : Icons.note;
+                        stroked: true;
+                        color: Theme.text-secondary;
+                    }
+
+                    TouchArea {
+                        mouse-cursor: Library.playing-known ? MouseCursor.pointer : MouseCursor.default;
+                        clicked => { root.open-cover(); }
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                min-width: 0;
+
+                // The track's album, and its artist, open in the library.
+                LinkText {
+                    text: Player.title == "" ? "Nothing playing" : Player.title;
+                    font-size: 16px;
+                    font-weight: Player.title == "" ? 400 : 600;
+                    color: Player.title == "" ? Theme.text-secondary : Theme.text;
+                    enabled: Library.playing-known && Player.title != "";
+                    label: "Show " + Player.title + " in its album";
+                    clicked => { Library.open-playing-album(); }
+                }
+                if Player.artist != "": LinkText {
+                    text: Player.artist;
+                    font-size: 14px;
+                    color: Theme.text-secondary;
+                    enabled: Library.playing-known;
+                    label: "Show " + Player.artist;
+                    clicked => { Library.open-playing-artist(); }
+                }
+                // Kept while a track is loaded, even when empty, so the title does not jump
+                // when playback starts.
+                if Player.title != "" || Player.error != "": Text {
+                    text: Player.error != "" ? Player.error
+                        : root.connecting ? "Connecting…"
+                        : Player.buffering ? "Buffering…"
+                        : Player.format-info;
+                    // Small, as the least of what is said of the track, so it fits beside the
+                    // controls.
+                    font-size: 12px;
+                    font-weight: Player.buffering && Player.error == "" ? 600 : 400;
+                    color: Player.error != "" ? Theme.danger
+                        : Player.buffering ? Theme.accent-text
+                        : Theme.text-secondary;
+                    overflow: elide;
+                }
+            }
+        }
+
+        // Transport and position.
+        VerticalLayout {
+            min-width: 300px;
+            preferred-width: 520px;
+            horizontal-stretch: 2;
+            alignment: center;
+            spacing: 2px;
+
+            HorizontalLayout {
+                alignment: center;
+                spacing: 6px;
+
+                IconButton {
+                    icon: Icons.shuffle;
+                    stroked: true;
+                    size: 34px;
+                    label: "Shuffle";
+                    tooltip: Playlist.shuffle ? "Shuffle: on" : "Shuffle: off";
+                    checkable: true;
+                    checked: Playlist.shuffle;
+                    clicked => { Playlist.toggle-shuffle(); }
+                }
+                IconButton {
+                    icon: Icons.previous;
+                    size: 36px;
+                    label: "Previous";
+                    tooltip: "Previous track (P)";
+                    clicked => { Player.previous(); }
+                }
+                IconButton {
+                    size: 44px;
+                    primary: true;
+                    icon: Player.state == PlaybackState.playing || root.connecting ? Icons.pause : Icons.play;
+                    label: root.connecting ? "Stop connecting" : Player.state == PlaybackState.playing ? "Pause" : "Play";
+                    tooltip: self.label + " (Space)";
+                    clicked => { Player.toggle-pause(); }
+                }
+                IconButton {
+                    icon: Icons.next;
+                    size: 36px;
+                    label: "Next";
+                    tooltip: "Next track (N)";
+                    clicked => { Player.next(); }
+                }
+                IconButton {
+                    icon: Icons.repeat;
+                    stroked: true;
+                    size: 34px;
+                    label: "Repeat";
+                    tooltip: Playlist.repeat ? "Repeat the playlist: on" : "Repeat the playlist: off";
+                    checkable: true;
+                    checked: Playlist.repeat;
+                    clicked => { Playlist.toggle-repeat(); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 10px;
+
+                // The times are drawn over these, outside the layout (see below).
+                position-slot := Rectangle { width: 48px; }
+                Slider {
+                    horizontal-stretch: 1;
+                    label: "Position";
+                    value: Player.length > 0 ? Player.position / Player.length : 0;
+                    enabled: Player.state != PlaybackState.stopped && Player.length > 0;
+                    live: false;
+                    changed(fraction) => { Player.seek(fraction); }
+                }
+                remaining-slot := Rectangle { width: 48px; }
+            }
+        }
+
+        // Volume and the views that belong to the sound.
+        HorizontalLayout {
+            min-width: 160px;
+            preferred-width: 240px;
+            horizontal-stretch: 1;
+            alignment: end;
+            spacing: 6px;
+
+            MuteButton { }
+            VerticalLayout {
+                alignment: center;
+
+                Slider {
+                    min-width: 60px;
+                    preferred-width: 100px;
+                    label: "Volume";
+                    value: Player.volume;
+                    changed(v) => { Player.set-volume(v); }
+                }
+            }
+            Rectangle { width: 4px; }
+            IconButton {
+                icon: Icons.spectrum;
+                stroked: true;
+                size: 36px;
+                label: "Visualizer";
+                tooltip: root.view == "visualizer" ? "Leave the visualizer" : "Show the visualizer";
+                checkable: true;
+                checked: root.view == "visualizer";
+                clicked => { root.toggle-view("visualizer"); }
+            }
+            IconButton {
+                icon: Icons.sliders;
+                stroked: true;
+                size: 36px;
+                label: "Equalizer";
+                tooltip: root.view == "equalizer" ? "Leave the equalizer" : "Show the equalizer";
+                checkable: true;
+                checked: root.view == "equalizer";
+                clicked => { root.toggle-view("equalizer"); }
+            }
+            IconButton {
+                icon: Icons.expand;
+                stroked: true;
+                size: 36px;
+                label: "Full screen";
+                tooltip: "Show the visualizer full screen (F)";
+                clicked => { root.full-screen(); }
+            }
+        }
+    }
+
+    // The times change every second. Inside the layout, each change would lay out the whole
+    // window again and redraw everything whose place depends on it, such as the lists' scroll
+    // bars; placed over their slots, they redraw only themselves.
+    Text {
+        x: position-slot.absolute-position.x - root.absolute-position.x;
+        y: position-slot.absolute-position.y - root.absolute-position.y;
+        width: position-slot.width;
+        height: position-slot.height;
+        text: Player.position-text;
+        font-size: 13px;
+        color: Theme.text-secondary;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+    Text {
+        x: remaining-slot.absolute-position.x - root.absolute-position.x;
+        y: remaining-slot.absolute-position.y - root.absolute-position.y;
+        width: remaining-slot.width;
+        height: remaining-slot.height;
+        text: Player.length > 0 ? Player.remaining-text : (Player.live ? "Live" : "");
+        font-size: 13px;
+        color: Theme.text-secondary;
+        vertical-alignment: center;
+    }
+}

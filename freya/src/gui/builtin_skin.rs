@@ -378,6 +378,10 @@ impl Convert for StationRow {
         Some(Self {
             name: field(&s, "name"),
             address: field(&s, "address"),
+            url: field(&s, "url"),
+            detail: field(&s, "detail"),
+            quality: field(&s, "quality"),
+            logo: field(&s, "logo"),
             playing: field(&s, "playing"),
         })
     }
@@ -386,6 +390,10 @@ impl Convert for StationRow {
         structure(vec![
             ("name", self.name.to_value()),
             ("address", self.address.to_value()),
+            ("url", self.url.to_value()),
+            ("detail", self.detail.to_value()),
+            ("quality", self.quality.to_value()),
+            ("logo", self.logo.to_value()),
             ("playing", self.playing.to_value()),
         ])
     }
@@ -1249,6 +1257,8 @@ skin_api! {
         App."stream-cache" => set_stream_cache, get_stream_cache;
         App."stream-cache-used" => set_stream_cache_used, get_stream_cache_used;
         App."stream-quality" => set_stream_quality, get_stream_quality;
+        App."audio-devices" => set_audio_devices, get_audio_devices;
+        App."audio-device" => set_audio_device, get_audio_device;
         App."autoscroll" => set_autoscroll, get_autoscroll;
         App."autoscroll-x" => set_autoscroll_x, get_autoscroll_x;
         App."autoscroll-y" => set_autoscroll_y, get_autoscroll_y;
@@ -1408,6 +1418,7 @@ skin_api! {
 
         Radio."play" => on_play, invoke_play(row: i32);
         Radio."add" => on_add, invoke_add(name: SharedString, url: SharedString);
+        Radio."edit" => on_edit, invoke_edit(row: i32, name: SharedString, url: SharedString);
         Radio."remove" => on_remove, invoke_remove(row: i32);
         Radio."find" => on_find, invoke_find(text: SharedString);
         Radio."toggle-tag" => on_toggle_tag, invoke_toggle_tag(id: SharedString);
@@ -1501,6 +1512,8 @@ skin_api! {
         App."set-stream-cache" => on_set_stream_cache, invoke_set_stream_cache(size: SharedString);
         App."clear-stream-cache" => on_clear_stream_cache, invoke_clear_stream_cache();
         App."set-stream-quality" => on_set_stream_quality, invoke_set_stream_quality(quality: SharedString);
+        App."set-audio-device" => on_set_audio_device, invoke_set_audio_device(device: SharedString);
+        App."refresh-audio-devices" => on_refresh_audio_devices, invoke_refresh_audio_devices();
         App."toggle-equalizer" => on_toggle_equalizer, invoke_toggle_equalizer();
         App."drag-window" => on_drag_window, invoke_drag_window();
         App."minimize-window" => on_minimize_window, invoke_minimize_window();

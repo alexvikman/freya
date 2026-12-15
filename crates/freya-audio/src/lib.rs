@@ -35,6 +35,7 @@ use crate::stream::Interrupt;
 pub use crate::cache::{cache_used, clear_cache, set_cache};
 pub use crate::engine::Event;
 pub use crate::eq::{BAND_FREQUENCIES, EqSettings, MAX_GAIN_DB};
+pub use crate::output::output_devices;
 pub use crate::quality::{SMALLER, SMALLER_BY, StreamQuality, set_stream_quality};
 pub use crate::remote::REQUEST_TIMEOUT as REMOTE_TIMEOUT;
 pub use crate::source::{Bearer, Media, MediaTags, RemoteSource, TrackInfo};
@@ -84,6 +85,8 @@ pub struct Player {
     spare: RefCell<Option<Renderer>>,
     /// The format the engine plays in, which a new device must take.
     format: output::DeviceFormat,
+    /// User-selected output device name, or `None` for the system default.
+    preferred_device: RefCell<Option<String>>,
     /// When a lost device was last tried to be replaced.
     last_recovery: Cell<Option<Instant>>,
     /// Whether the device is running, and since when nothing has been playing.
@@ -95,12 +98,51 @@ pub struct Player {
 impl Player {
     /// Creates a player on the system's default output device.
     pub fn new() -> Result<Self, Error> {
-        let output = Output::open_default()?;
+        Self::new_with_device(None)
+    }
+
+    /// Creates a player on the named output device (falling back to system default if missing).
+    pub fn new_with_device(device: Option<&str>) -> Result<Self, Error> {
+        let output = Output::open(device)?;
         let format = output.format();
         let (player, renderer) = Self::spawn(format.sample_rate, format.channels);
+        *player.preferred_device.borrow_mut() = device.filter(|d| !d.is_empty()).map(str::to_owned);
         *player.stream.borrow_mut() = Some(output.start(renderer, &player.handoff)?);
         player.stream_running.set(true);
         Ok(player)
+    }
+
+    /// Switches playback to the named output device (or the system default when `None`/empty)
+    /// without interrupting the decoder or queue.
+    pub fn set_output_device(&self, device: Option<&str>) -> Result<(), Error> {
+        let wanted = device.filter(|d| !d.is_empty()).map(str::to_owned);
+        *self.preferred_device.borrow_mut() = wanted.clone();
+        if self._null_output.is_some() {
+            return Ok(());
+        }
+        let output = Output::open_in(wanted.as_deref(), &self.format)?;
+        if let Some(stream) = self.stream.borrow_mut().take() {
+            drop(stream);
+            self.stream_running.set(false);
+            *self.spare.borrow_mut() = self.handoff.take();
+        }
+        let Some(renderer) = self.spare.borrow_mut().take() else {
+            return Err(Error::Output("audio renderer unavailable".into()));
+        };
+        match output.start(renderer, &self.handoff) {
+            Ok(stream) => {
+                *self.stream.borrow_mut() = Some(stream);
+                self.stream_running.set(true);
+                self.shared.device_lost.store(false, Ordering::Release);
+                self.idle_since.set(None);
+                Ok(())
+            }
+            Err(e) => {
+                *self.spare.borrow_mut() = self.handoff.take();
+                self.shared.device_lost.store(true, Ordering::Release);
+                Err(e)
+            }
+        }
     }
 
     /// A player that plays into nothing, at real-time speed. For tests and machines without
@@ -163,6 +205,7 @@ impl Player {
                 sample_rate,
                 channels,
             },
+            preferred_device: RefCell::new(None),
             last_recovery: Cell::new(None),
             stream_running: Cell::new(false),
             idle_since: Cell::new(None),
@@ -346,7 +389,10 @@ impl Player {
             self.shared.device_lost.store(false, Ordering::Release);
             return;
         }
-        let output = match Output::open_default_in(&self.format) {
+        let wanted = self.preferred_device.borrow().clone();
+        let output = match Output::open_in(wanted.as_deref(), &self.format)
+            .or_else(|_| Output::open_default_in(&self.format))
+        {
             Ok(output) => output,
             Err(e) => {
                 log::warn!("no audio device to replace the lost one: {e}");

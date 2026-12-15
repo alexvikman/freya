@@ -99,9 +99,9 @@ type StationList = (String, Result<Vec<Entry>, String>);
 /// How long after starting Freya first looks for an update on its own.
 const UPDATE_CHECK_DELAY: Duration = Duration::from_secs(10);
 
-/// What the radio directory's rows were made of: the directory's and the logos' versions, the
-/// stations the server keeps, and the stream playing.
-type DirectoryShown = ((u64, u64), Vec<String>, Option<String>);
+/// What the radio directory's rows were made of: the directory's version, the saved stations'
+/// version, and the stream playing.
+type DirectoryShown = (u64, u64, Option<String>);
 
 pub struct View {
     pub ui: SkinWindow,
@@ -117,10 +117,15 @@ pub struct View {
     /// Whether Recents was shown at the last refresh: opened again, it is read anew.
     recents_shown: bool,
     station_rows: ModelRows,
+    /// What the saved stations' rows were last built from: (stations version, directory
+    /// version, logos version, playing station URL).
+    stations_shown: Option<(u64, u64, u64, Option<String>)>,
     /// The radio directory's rows: the stations shown, the first page's rows, the tags to
     /// choose and those chosen; and what they were made of when last given to the skin.
     directory_rows: [ModelRows; 4],
     directory_shown: Option<DirectoryShown>,
+    /// Last radio logo version synced into `directory_rows[0]` (`found`).
+    directory_logos_version: u64,
     playlists_out: GlobalWriter,
     updates_out: GlobalWriter,
     lastfm_out: GlobalWriter,
@@ -128,13 +133,18 @@ pub struct View {
     playlist_list_rows: ModelRows,
     playlist_track_rows: ModelRows,
     activity_rows: ModelRows,
+    activities_shown: Vec<(String, String, &'static str)>,
     /// What was logged, as last given to the skin: the entries, at which level, and how many
     /// had been logged then.
     log_rows: ModelRows,
     log_shown: Option<(log::Level, u64)>,
-    /// How much music is kept, as last told to Settings, and when: told again now and then
-    /// while Settings shows, as counting it reads the cache's folder.
+    /// How much music is kept, as last told to Settings, and when: counted off the UI thread.
     pub stream_cache_shown: Option<(Instant, String)>,
+    pub stream_cache_checking: bool,
+    pub stream_cache_rx: (Sender<String>, Receiver<String>),
+    /// Available audio output devices as last given to Settings.
+    pub audio_devices_rows: ModelRows,
+    pub audio_devices_shown: Option<Vec<String>>,
     /// The playlists' version and the playlist shown when their rows were last given to the
     /// skin; rows are only rebuilt when either changes.
     playlists_synced: Option<(u64, Option<usize>)>,
@@ -161,6 +171,7 @@ impl View {
             recents_rows: ModelRows::new(),
             recents_shown: false,
             station_rows: ModelRows::new(),
+            stations_shown: None,
             directory_rows: [
                 ModelRows::new(),
                 ModelRows::new(),
@@ -168,6 +179,7 @@ impl View {
                 ModelRows::new(),
             ],
             directory_shown: None,
+            directory_logos_version: 0,
             playlists_out: GlobalWriter::new(&ui, "Playlists"),
             updates_out: GlobalWriter::new(&ui, "Updates"),
             lastfm_out: GlobalWriter::new(&ui, "LastFm"),
@@ -175,9 +187,14 @@ impl View {
             playlist_list_rows: ModelRows::new(),
             playlist_track_rows: ModelRows::new(),
             activity_rows: ModelRows::new(),
+            activities_shown: Vec::new(),
             log_rows: ModelRows::new(),
             log_shown: None,
             stream_cache_shown: None,
+            stream_cache_checking: false,
+            stream_cache_rx: channel(),
+            audio_devices_rows: ModelRows::new(),
+            audio_devices_shown: None,
             playlists_synced: None,
             eq_bands_shown: None,
             visualizer: Visualizer::new(&ui),
@@ -228,6 +245,11 @@ impl View {
             let _ = view
                 .ui
                 .set_global_property("App", "log", view.log_rows.model_value());
+            let _ = view.ui.set_global_property(
+                "App",
+                "audio-devices",
+                view.audio_devices_rows.model_value(),
+            );
         }
         let version = skin_state::string(env!("CARGO_PKG_VERSION"));
         let built = skin_state::string(skin_state::build_date().unwrap_or_default());
@@ -296,6 +318,14 @@ pub struct App {
     /// the welcome view and the Server tab, while the library is not this computer's.
     server_here: bool,
     here_looked: Option<Instant>,
+    here_checking: bool,
+    here_rx: (Sender<bool>, Receiver<bool>),
+    /// Available audio output devices on this computer, refreshed when opening Settings.
+    pub audio_devices: Vec<String>,
+    /// URL of the radio station logo currently displayed in Player.cover (if any).
+    radio_cover_url: Option<String>,
+    /// A radio station playlist (`.pls`/`.m3u`) currently being fetched before playback starts.
+    pending_station: Option<PendingStation>,
     /// Until the window is open: whether to make it large then, as on its first start where
     /// the screen was not known before (see [`super::screen`]).
     pub settle_window: Option<bool>,
@@ -402,6 +432,12 @@ pub struct App {
     lastfm_was_playing: bool,
 }
 
+/// A radio station whose playlist file is currently being downloaded.
+pub(super) struct PendingStation {
+    pub(super) name: String,
+    pub(super) url: String,
+}
+
 /// What Last.fm is told about the track that plays.
 struct LastFmPlay {
     track: lastfm::Track,
@@ -447,6 +483,11 @@ impl App {
             muted: None,
             server_here: false,
             here_looked: None,
+            here_checking: false,
+            here_rx: channel(),
+            audio_devices: Vec::new(),
+            radio_cover_url: None,
+            pending_station: None,
             settle_window: None,
             playlist: Playlist::new(),
             settings,
@@ -570,8 +611,10 @@ impl App {
                     }
                     self.listening.start(self.countable(&track), track.duration);
                     self.lastfm_started(&track);
-                    let remote = self.library.stream_url(&track.path).and(self.library.api());
-                    self.covers.request(&track.path, remote);
+                    if !freya_audio::is_url(&track.path.to_string_lossy()) {
+                        let remote = self.library.stream_url(&track.path).and(self.library.api());
+                        self.covers.request(&track.path, remote);
+                    }
                     self.track = Some(track);
                     self.playlist_dirty = true;
                     self.queue_next();
@@ -620,15 +663,35 @@ impl App {
         }
 
         while let Ok((list, result)) = self.station_lists.1.try_recv() {
+            // If the user already clicked another station while this list downloaded, ignore it.
+            let stale = self
+                .pending_station
+                .as_ref()
+                .is_some_and(|pending| pending.url != list);
+            if stale {
+                continue;
+            }
+            let pending_name = self
+                .pending_station
+                .take()
+                .filter(|pending| pending.url == list)
+                .map(|pending| pending.name);
             match result {
-                Ok(entries) => {
+                Ok(mut entries) => {
+                    if let Some(name) = pending_name
+                        && !name.is_empty()
+                        && let Some(first) = entries.first_mut()
+                        && first.title.is_none()
+                    {
+                        first.title = Some(name);
+                    }
                     let stream = entries[0].path.to_string_lossy().into_owned();
+                    self.station_streams.insert(list, stream.clone());
                     // Played before, from this list or another way: not added again.
                     match self.entry_for(&stream) {
                         Some(index) => self.play_index(index),
                         None => self.add_and_play(entries),
                     }
-                    self.station_streams.insert(list, stream);
                 }
                 Err(e) => {
                     log::warn!("could not read station playlist {e}");
@@ -678,6 +741,7 @@ impl App {
         // With nothing to play, the cover of what played last goes too.
         if self.cover.is_some()
             && self.playlist.current_entry().is_none()
+            && self.pending_station.is_none()
             && self.player.status().state == PlaybackState::Stopped
         {
             self.covers.wanted = None;
@@ -686,6 +750,7 @@ impl App {
             show_cover(&self.view.ui, None);
         }
         if let Some(cover) = self.covers.poll() {
+            self.radio_cover_url = None;
             self.cover_file = cover.as_ref().and_then(|(_, file)| file.clone());
             self.cover = cover.map(|(c, _)| {
                 let buffer =
@@ -760,8 +825,11 @@ impl App {
                 self.replace_and_play(&files);
             }
         }
+        self.playlists.poll();
+        self.stations.poll();
         self.radio.poll();
         self.radio_logos.poll();
+        self.sync_radio_cover();
         if let Some(status) = self.library.take_lastfm_status() {
             self.lastfm.set_status(status);
         }
@@ -770,9 +838,57 @@ impl App {
         self.refresh();
     }
 
-    /// Whether the app has things to follow closely: the library is being read.
+    /// Whether playback is currently connecting/opening a newly requested track or station.
+    pub(super) fn is_connecting(&self, status: &freya_audio::Status) -> bool {
+        self.pending_station.is_some()
+            || self.requested.is_some_and(|req| {
+                status.state == PlaybackState::Stopped
+                    || status.track.as_ref().is_none_or(|t| t.id != req)
+            })
+    }
+
+    /// Shows the playing radio station's logo as `Player.cover` when available.
+    fn sync_radio_cover(&mut self) {
+        let playing = self.playing_stream();
+        let wanted = playing.as_deref().and_then(|stream| {
+            self.radio
+                .by_url(stream)
+                .or_else(|| {
+                    self.station_streams
+                        .iter()
+                        .find(|(_, resolved)| resolved.as_str() == stream)
+                        .and_then(|(list_url, _)| self.radio.by_url(list_url))
+                })
+                .and_then(|station| station.logo.as_deref())
+                .map(str::to_owned)
+        });
+        if wanted.is_none() {
+            if self.radio_cover_url.take().is_some() {
+                self.cover = None;
+                show_cover(&self.view.ui, None);
+            }
+            return;
+        }
+        let url = wanted.unwrap();
+        let far_only = self.library.elsewhere();
+        if let Some(image) = self.radio_logos.get(&url, far_only) {
+            if self.radio_cover_url.as_deref() != Some(url.as_str()) || self.cover.is_none() {
+                self.radio_cover_url = Some(url);
+                self.cover = Some(image.clone());
+                show_cover(&self.view.ui, Some(image));
+            }
+        } else if self.radio_cover_url.as_deref() != Some(url.as_str())
+            && self.radio_cover_url.take().is_some()
+        {
+            self.cover = None;
+            show_cover(&self.view.ui, None);
+        }
+    }
+
+    /// Whether the app has things to follow closely: the library is being read or a debounced
+    /// radio search is about to fire.
     pub fn is_busy(&self) -> bool {
-        self.library.is_scanning()
+        self.library.is_scanning() || self.radio.has_pending_search()
     }
 
     pub fn save(&mut self) {
