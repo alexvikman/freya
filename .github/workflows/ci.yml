@@ -19,14 +19,32 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Incremental compilation slows CI builds down and bloats cached target/ directories.
+  CARGO_INCREMENTAL: 0
+  # Line tables keep file:line backtraces in test failures while cutting compile/link time and
+  # target/ size dramatically (matching ci/check.sh).
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
+  fmt:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: rustup toolchain install
+      - run: cargo fmt --all --check
+
   test:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-15, windows-2025]
     runs-on: ${{ matrix.os }}
+    env:
+      # Faster linking of the large test binaries on Linux; ignored on macOS and Windows.
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=lld
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,12 +52,25 @@ jobs:
       - name: Rust
         # The version in rust-toolchain.toml, with clippy and rustfmt.
         run: rustup toolchain install
-      - name: Install ALSA, fontconfig and xkbcommon headers
+      - name: Install ALSA, fontconfig, xkbcommon headers and lld
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libfontconfig1-dev libxkbcommon-dev
+        run: >-
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          libasound2-dev libfontconfig1-dev libxkbcommon-dev lld
+      # Only cache regular CI runs; release-triggered CI (github.workflow == 'Release') builds
+      # completely fresh from scratch without reading or writing any cache.
+      - name: Cache Cargo dependencies and build artifacts
+        if: github.workflow == 'CI' && github.ref_type != 'tag'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: cargo-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       # --locked: what is built and tested is what Cargo.lock says, which is what was vetted;
       # a stale lock fails instead of being updated quietly.
-      - run: cargo fmt --all --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked --all --no-fail-fast
 
@@ -51,10 +82,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: |
-          cargo install cargo-deny --locked --version 0.20.2
-          cargo install cargo-vet --locked --version 0.10.2
-          cargo install cargo-about --locked --version 0.9.2 --features cli
+      - name: Install cargo-deny, cargo-vet and cargo-about
+        run: sudo sh ci/install-cargo-tools.sh cargo-deny cargo-vet cargo-about
       - run: cargo deny --locked check
       - run: cargo vet --locked
       # The licenses shipped list the dependencies as they are (see docs/DEPENDENCIES.md).

@@ -80,7 +80,7 @@ about='cargo install cargo-about --locked --version 0.9.2 --features cli --root 
        /target/tools/bin/cargo-about generate --locked --offline --workspace \
            --config /src/licenses/about.toml /src/licenses/about.hbs --output-file'
 deps="cargo install cargo-deny --locked --version 0.20.2 --root /target/tools
-      cargo install cargo-vet --locked --version 0.10.2 --root /target/tools
+      cargo install cargo-vet --locked --version 0.10.5 --root /target/tools
       export PATH=\"/target/tools/bin:\$PATH\"
       cargo deny --locked check
       cp -R /src/supply-chain /tmp/supply-chain
