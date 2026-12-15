@@ -126,7 +126,8 @@ const HISTORY: &str = "
         -- The playlist it was played from; none for an album or a song.
         playlist TEXT
     );
-    CREATE INDEX IF NOT EXISTS plays_by_track ON plays (path, start_ms);
+    DROP INDEX IF EXISTS plays_by_track;
+    CREATE INDEX IF NOT EXISTS plays_by_track_played ON plays (path, start_ms, played);
     -- Internet radio stations listened to, by their name and address.
     CREATE TABLE IF NOT EXISTS station_plays (
         name TEXT NOT NULL,

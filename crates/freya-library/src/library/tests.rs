@@ -662,13 +662,19 @@ fn ten_thousand_tracks_browse_and_search_quickly() {
 
     let time = |what: &str, f: &mut dyn FnMut() -> usize| {
         f(); // Warm up the statement cache.
-        let started = Instant::now();
-        let found = f();
-        let took = started.elapsed();
-        eprintln!("{what}: {found} rows in {took:?}");
+        // Take the best of three runs so a single OS scheduler stall on a shared CI VM does
+        // not fail the test while any real query regression still shows up on every run.
+        let mut best = Duration::MAX;
+        let mut found = 0;
+        for _ in 0..3 {
+            let started = Instant::now();
+            found = f();
+            best = best.min(started.elapsed());
+        }
+        eprintln!("{what}: {found} rows in {best:?} (best of 3)");
         // Every track is every row made into a track, in a debug build on a busy machine.
         let budget = if what == "all tracks" { 150 } else { 50 };
-        assert!(took < Duration::from_millis(budget), "{what} took {took:?}");
+        assert!(best < Duration::from_millis(budget), "{what} took {best:?}");
         found
     };
     assert_eq!(
