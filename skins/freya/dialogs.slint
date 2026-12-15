@@ -2126,6 +2126,131 @@ export component UpdateForm inherits MenuSurface {
     }
 }
 
+/// Modal dialog for inspecting and installing a Freya Server update directly from the client.
+export component ServerUpdateForm inherits MenuSurface {
+    callback closed();
+
+    property <string> state: Server.update-state;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+
+        Text {
+            text: state == "checking" ? "Checking server for updates…"
+                : state == "up-to-date" ? "Freya Server is up to date"
+                : state == "available" ? "Freya Server " + Server.update-version + " is available"
+                : state == "downloading" ? "Updating Freya Server to " + Server.update-version + "…"
+                : state == "installed" || state == "restarting" ? "Restarting Freya Server…"
+                : state == "updated" ? "Freya Server updated to " + Server.update-current
+                : state == "failed" ? "Server update failed"
+                : "Server Updates";
+            font-size: 16px;
+            font-weight: 600;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+        Text {
+            text: state == "up-to-date" ? (Server.name != "" ? Server.name : "Your server") + " is running version " + Server.update-current + "."
+                : state == "available"
+                    ? (Server.name != "" ? Server.name : "Your server") + " is running " + Server.update-current + ". "
+                        + (Server.update-can-install
+                            ? "The server will download, verify, and restart automatically."
+                            : "Download the new release and install it on the server computer.")
+                : state == "downloading" ? "Downloading and verifying " + Server.update-version + " on the server (" + round(Server.update-progress * 100) + "%)."
+                : state == "installed" || state == "restarting" ? "Waiting for " + (Server.name != "" ? Server.name : "the server") + " to come back as " + Server.update-version + "…"
+                : state == "updated" ? (Server.name != "" ? Server.name : "Your server") + " restarted and is now running " + Server.update-current + "."
+                : state == "failed" ? Server.update-error
+                : "";
+            visible: self.text != "";
+            font-size: 14px;
+            color: state == "failed" ? Theme.danger : Theme.text-secondary;
+            wrap: word-wrap;
+        }
+        if (state == "available" || state == "downloading" || state == "installed" || state == "restarting") && Server.update-notes != "": Rectangle {
+            height: 180px;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: Theme.divider;
+            background: Theme.surface-subtle;
+
+            ScrollView {
+                VerticalLayout {
+                    padding: 10px;
+
+                    Text {
+                        text: Server.update-notes;
+                        font-size: 14px;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+        if state == "downloading" || state == "installed" || state == "restarting": Rectangle {
+            height: 6px;
+            border-radius: 3px;
+            background: Theme.track;
+
+            Rectangle {
+                x: 0;
+                width: parent.width * (state == "downloading" ? max(0.04, min(1, Server.update-progress)) : 1);
+                border-radius: 3px;
+                background: Theme.accent;
+            }
+        }
+        if state == "available": HorizontalLayout {
+            spacing: 8px;
+
+            Rectangle { horizontal-stretch: 1; }
+            TextButton {
+                text: "Later";
+                clicked => { root.closed(); }
+            }
+            TextButton {
+                text: Server.update-can-install ? "Update Server" : "Download…";
+                primary: true;
+                clicked => {
+                    Server.install-update();
+                    if (!Server.update-can-install) {
+                        root.closed();
+                    }
+                }
+            }
+        }
+        if state == "downloading" || state == "installed" || state == "restarting": HorizontalLayout {
+            alignment: end;
+
+            TextButton {
+                text: "Hide";
+                clicked => { root.closed(); }
+            }
+        }
+        if state == "failed": HorizontalLayout {
+            spacing: 8px;
+
+            Rectangle { horizontal-stretch: 1; }
+            TextButton {
+                text: "Check Again";
+                clicked => { Server.check-update(); }
+            }
+            TextButton {
+                text: "Close";
+                clicked => { root.closed(); }
+            }
+        }
+        if state == "checking" || state == "up-to-date" || state == "updated" || state == "idle": HorizontalLayout {
+            alignment: end;
+
+            TextButton {
+                text: "Close";
+                primary: state == "updated";
+                clicked => { root.closed(); }
+            }
+        }
+    }
+}
+
 /// A page of settings with a large title, using the view's width, and scrolling.
 /// A server found on the network, to log in to.
 component FoundServerView inherits Rectangle {

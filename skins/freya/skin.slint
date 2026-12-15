@@ -10,7 +10,7 @@ import { VisualizerView } from "visualizer.slint";
 import { PlaylistView } from "playlist.slint";
 import { SuggestionList, LibraryPanel } from "library.slint";
 import { RadioView } from "radio.slint";
-import { GenreEditForm, PlaylistEditForm, BackupForm, RestoreForm, FolderBrowser, FoldersForm, ArtistMatchForm, AlbumMatchForm, ArtistEditForm, AlbumCoverForm, FanartKeyForm, UpdateForm, ServerForm } from "dialogs.slint";
+import { GenreEditForm, PlaylistEditForm, BackupForm, RestoreForm, FolderBrowser, FoldersForm, ArtistMatchForm, AlbumMatchForm, ArtistEditForm, AlbumCoverForm, FanartKeyForm, UpdateForm, ServerUpdateForm, ServerForm } from "dialogs.slint";
 import { SettingsView } from "settings.slint";
 import { AppMenu, Sidebar, Toolbar } from "chrome.slint";
 import { WelcomeView, RecentsView, ActivityView, AboutView } from "views.slint";
@@ -501,6 +501,7 @@ export component FreyaSkin inherits Window {
                             root.show("library");
                         }
                         show-update => { update-popup.show(); }
+                        show-server-update => { server-update-popup.show(); }
                         menu-action(name) => { root.menu-action(name); }
                     }
                     VerticalLayout {
@@ -619,6 +620,7 @@ export component FreyaSkin inherits Window {
                                 manage-folders => { root.manage-folders(); }
                                 edit-fanart-key => { fanart-popup.show(); }
                                 find-servers => { server-popup.show(); }
+                                show-server-update => { server-update-popup.show(); }
                                 back-up => { backup-popup.show(); }
                                 restore => { restore-popup.show(); }
                                 transfer(purpose) => {
@@ -1146,6 +1148,17 @@ export component FreyaSkin inherits Window {
 
         UpdateForm {
             closed => { update-popup.close(); }
+        }
+    }
+
+    server-update-popup := PopupWindow {
+        x: (root.width - self.width) / 2;
+        y: 72px;
+        width: 440px;
+        close-policy: close-on-click-outside;
+
+        ServerUpdateForm {
+            closed => { server-update-popup.close(); }
         }
     }
 

@@ -1,9 +1,11 @@
 //! Puts a downloaded release in place of the running program, Freya or Freya Server, and
 //! starts the new one once this one has ended.
 //!
-//! A program replaces itself where that is one file or folder it can write: the app bundle on
-//! macOS and the AppImage on Linux. A `.deb` belongs to the package manager and the Windows
-//! installer to Windows, so those are only told about an update.
+//! A program replaces itself where it owns the file or folder it runs from: the app bundle on
+//! macOS, the AppImage on Linux, and a writable install folder on Windows (such as the per-user
+//! server install or a portable copy). A `.deb` belongs to the package manager and a
+//! per-machine Windows installer in Program Files requires elevation, so those are only told
+//! about an update.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -28,6 +30,35 @@ pub enum Place {
     MacApp(PathBuf),
     /// An AppImage file.
     AppImage(PathBuf),
+    /// A Windows executable in a folder writable by the current user, e.g.
+    /// `%LOCALAPPDATA%\Programs\Freya Server\freya-server.exe`.
+    WindowsExe(PathBuf),
+}
+
+/// Tests whether the current process can create files in `dir` without leaving anything behind.
+#[cfg(any(target_os = "windows", test))]
+fn can_write_in(dir: &Path) -> bool {
+    let probe = dir.join(format!(".freya-update-probe-{}", std::process::id()));
+    let created = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe);
+    match created {
+        Ok(file) => {
+            drop(file);
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Files allowed in a Windows release zip for `product`, with the main executable first.
+fn windows_files(product: Product) -> &'static [&'static str] {
+    match product {
+        Product::Server => &["freya-server.exe", "THIRD-PARTY.html"],
+        Product::Freya => &["freya.exe", "freya-cli.exe", "THIRD-PARTY.html"],
+    }
 }
 
 /// What the running program can replace itself as.
@@ -56,6 +87,20 @@ impl Target {
             )
             .map(Place::AppImage)?
         } else {
+            #[cfg(target_os = "windows")]
+            {
+                let exe = std::env::current_exe().ok()?;
+                let is_exe = exe
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+                let dir = exe.parent()?;
+                if !is_exe || !can_write_in(dir) {
+                    return None;
+                }
+                Place::WindowsExe(exe)
+            }
+            #[cfg(not(target_os = "windows"))]
             return None;
         };
         Some(Self { product, place })
@@ -68,12 +113,13 @@ impl Target {
         match self.place {
             Place::MacApp(_) => format!("{product}-{version}-macos-{arch}.app.zip"),
             Place::AppImage(_) => format!("{product}-{version}-linux-{arch}.AppImage"),
+            Place::WindowsExe(_) => format!("{product}-{version}-windows-{arch}.zip"),
         }
     }
 
     fn path(&self) -> &Path {
         match &self.place {
-            Place::MacApp(path) | Place::AppImage(path) => path,
+            Place::MacApp(path) | Place::AppImage(path) | Place::WindowsExe(path) => path,
         }
     }
 
@@ -91,6 +137,7 @@ impl Target {
         match &self.place {
             Place::MacApp(app) => self.install_app(app, package),
             Place::AppImage(image) => self.install_image(image, package),
+            Place::WindowsExe(exe) => self.install_windows(exe, package),
         }
     }
 
@@ -137,34 +184,125 @@ impl Target {
         std::fs::rename(&staging, image).context("could not move the new AppImage into place")
     }
 
+    /// Unpacks the allowed release files from `zip_bytes` beside `exe` and swaps them in.
+    /// On Windows a running `.exe` cannot be overwritten or deleted, but it can be renamed aside
+    /// in the same folder; the renamed `.old` copy is removed on the next start by `clean_up`.
+    fn install_windows(&self, exe: &Path, zip_bytes: &[u8]) -> Result<()> {
+        use std::io::Read;
+
+        let dir = exe.parent().context("the program is in no folder")?;
+        let allowed = windows_files(self.product);
+        let main_exe = allowed[0];
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip_bytes))
+            .context("could not open the Windows update archive")?;
+
+        let mut extracted: Vec<(&str, Vec<u8>)> = Vec::new();
+        for i in 0..archive.len() {
+            let mut entry = archive
+                .by_index(i)
+                .context("could not read an entry from the Windows update archive")?;
+            let entry_name = entry
+                .name()
+                .context("an entry in the Windows update archive has an invalid name")?;
+            let Some(name) = allowed
+                .iter()
+                .copied()
+                .find(|&ok| ok == entry_name.as_ref())
+            else {
+                continue;
+            };
+            let mut buf = Vec::with_capacity(entry.size().min(128 << 20) as usize);
+            entry
+                .read_to_end(&mut buf)
+                .with_context(|| format!("could not read {name} from the update archive"))?;
+            extracted.push((name, buf));
+        }
+        if !extracted
+            .iter()
+            .any(|(name, bytes)| *name == main_exe && !bytes.is_empty())
+        {
+            bail!("the update archive does not contain {main_exe}");
+        }
+
+        // Write every new file to a staging path first so a disk error leaves the install untouched.
+        let mut staged: Vec<(&str, PathBuf)> = Vec::new();
+        for (name, bytes) in &extracted {
+            let staging = dir.join(format!(".{name}.update"));
+            if let Err(e) = write_new(&staging, bytes, 0o755) {
+                for (_, path) in &staged {
+                    let _ = std::fs::remove_file(path);
+                }
+                return Err(e)
+                    .with_context(|| format!("could not write next to {}", dir.display()));
+            }
+            staged.push((*name, staging));
+        }
+
+        // Move each existing file aside to `.old` and rename the staged file into place, rolling
+        // back every already-swapped file if any step fails.
+        let mut swapped: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+        for (name, staging) in &staged {
+            let target = dir.join(name);
+            let old = dir.join(format!(".{name}.old"));
+            let _ = remove(&old);
+            let had_old = if target.exists() {
+                if let Err(e) = std::fs::rename(&target, &old) {
+                    rollback_windows(&swapped);
+                    for (_, path) in &staged {
+                        let _ = std::fs::remove_file(path);
+                    }
+                    return Err(e).with_context(|| format!("could not move {name} aside"));
+                }
+                Some(old)
+            } else {
+                None
+            };
+            if let Err(e) = std::fs::rename(staging, &target) {
+                if let Some(old_path) = &had_old {
+                    let _ = std::fs::rename(old_path, &target);
+                }
+                rollback_windows(&swapped);
+                for (_, path) in &staged {
+                    let _ = std::fs::remove_file(path);
+                }
+                return Err(e).with_context(|| format!("could not move new {name} into place"));
+            }
+            swapped.push((target, had_old));
+        }
+        Ok(())
+    }
+
     /// Starts the installed Freya once this process has ended. The program is started directly,
     /// not through `open`, so it runs with this one's environment.
     pub fn restart(&self) -> Result<()> {
-        let program = match &self.place {
+        match &self.place {
             Place::MacApp(app) => {
                 let exe = std::env::current_exe()?;
                 let name = exe.file_name().context("the program has no name")?;
-                app.join("Contents/MacOS").join(name)
+                spawn_unix_restart(&app.join("Contents/MacOS").join(name))
             }
-            Place::AppImage(image) => image.clone(),
-        };
-        let script = r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; exec "$2""#;
-        Command::new("/bin/sh")
-            .arg("-c")
-            .arg(script)
-            .arg("sh")
-            .arg(std::process::id().to_string())
-            .arg(program)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .context("could not start the new version")?;
-        Ok(())
+            Place::AppImage(image) => spawn_unix_restart(image),
+            Place::WindowsExe(exe) => spawn_windows_restart(self.product, exe),
+        }
     }
 
     /// Removes what an earlier update left beside the app.
     pub fn clean_up(&self) {
+        if let Place::WindowsExe(exe) = &self.place {
+            if let Some(dir) = exe.parent() {
+                for name in windows_files(self.product) {
+                    for suffix in ["old", "update"] {
+                        let path = dir.join(format!(".{name}.{suffix}"));
+                        if path.exists()
+                            && let Err(e) = remove(&path)
+                        {
+                            log::debug!("could not remove {}: {e}", path.display());
+                        }
+                    }
+                }
+            }
+            return;
+        }
         for suffix in ["old", "update", "update.zip"] {
             if let Ok(path) = self.beside(suffix)
                 && path.exists()
@@ -174,6 +312,80 @@ impl Target {
             }
         }
     }
+}
+
+fn rollback_windows(swapped: &[(PathBuf, Option<PathBuf>)]) {
+    for (target, old) in swapped.iter().rev() {
+        let _ = std::fs::remove_file(target);
+        if let Some(old_path) = old {
+            let _ = std::fs::rename(old_path, target);
+        }
+    }
+}
+
+fn spawn_unix_restart(program: &Path) -> Result<()> {
+    let script = r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; exec "$2""#;
+    Command::new("/bin/sh")
+        .arg("-c")
+        .arg(script)
+        .arg("sh")
+        .arg(std::process::id().to_string())
+        .arg(program)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("could not start the new version")?;
+    Ok(())
+}
+
+fn spawn_windows_restart(product: Product, exe: &Path) -> Result<()> {
+    let mut cmd = match product {
+        Product::Server => {
+            // Freya Server supports `--after <pid>`, waiting for the old process to exit before
+            // taking over the port (see crates/freya-server/src/updates.rs).
+            let mut args = Vec::new();
+            let mut given = std::env::args().skip(1);
+            while let Some(arg) = given.next() {
+                if arg == "--after" {
+                    given.next();
+                } else {
+                    args.push(arg);
+                }
+            }
+            let mut c = Command::new(exe);
+            c.args(args)
+                .arg("--after")
+                .arg(std::process::id().to_string());
+            c
+        }
+        Product::Freya => {
+            // Pass the path via environment variable to avoid shell quoting/injection issues.
+            let mut c = Command::new("powershell.exe");
+            c.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                "Wait-Process -Id ([int]$env:FREYA_WAIT_PID) -ErrorAction SilentlyContinue; Start-Process -FilePath $env:FREYA_RESTART_EXE",
+            ])
+            .env("FREYA_WAIT_PID", std::process::id().to_string())
+            .env("FREYA_RESTART_EXE", exe);
+            c
+        }
+    };
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.spawn().context("could not start the new version")?;
+    Ok(())
 }
 
 fn remove(path: &Path) -> Result<()> {
@@ -324,5 +536,74 @@ mod tests {
 
         std::fs::remove_dir_all(&release).unwrap();
         std::fs::remove_dir_all(&installed).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod windows_tests {
+    use super::*;
+    use std::io::Write;
+
+    fn make_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut cursor);
+            let options = zip::write::SimpleFileOptions::default();
+            for (name, bytes) in entries {
+                zip.start_file(*name, options).unwrap();
+                zip.write_all(bytes).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        cursor.into_inner()
+    }
+
+    #[test]
+    fn swaps_windows_server_exe_and_ignores_unexpected_files() {
+        let dir = std::env::temp_dir().join(format!("freya-win-update-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(can_write_in(&dir));
+
+        let exe = dir.join("freya-server.exe");
+        std::fs::write(&exe, b"old-server").unwrap();
+        std::fs::write(dir.join("THIRD-PARTY.html"), b"old-licenses").unwrap();
+
+        let target = Target {
+            product: Product::Server,
+            place: Place::WindowsExe(exe.clone()),
+        };
+        assert_eq!(
+            target.asset("0.5.0"),
+            format!("FreyaServer-0.5.0-windows-{}.zip", std::env::consts::ARCH)
+        );
+
+        let pkg = make_zip(&[
+            ("freya-server.exe", b"new-server"),
+            ("THIRD-PARTY.html", b"new-licenses"),
+            ("../escaped.exe", b"evil"),
+            ("other.dll", b"ignored"),
+        ]);
+        target.install(&pkg).unwrap();
+
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new-server");
+        assert_eq!(
+            std::fs::read(dir.join("THIRD-PARTY.html")).unwrap(),
+            b"new-licenses"
+        );
+        assert!(dir.join(".freya-server.exe.old").exists());
+        assert!(!dir.join("other.dll").exists());
+        assert!(!dir.parent().unwrap().join("escaped.exe").exists());
+
+        target.clean_up();
+        assert!(!dir.join(".freya-server.exe.old").exists());
+        assert!(!dir.join(".THIRD-PARTY.html.old").exists());
+
+        // An archive missing the main executable is refused and leaves the install alone.
+        let bad = make_zip(&[("THIRD-PARTY.html", b"only-licenses")]);
+        assert!(target.install(&bad).is_err());
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new-server");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

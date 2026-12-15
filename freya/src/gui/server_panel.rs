@@ -26,6 +26,10 @@ const MOST_FOUND: usize = 32;
 /// How long Freya listens for servers answering on the network.
 const FINDING: Duration = Duration::from_millis(1500);
 
+/// How long the client waits for a server to finish restarting after an update before reporting
+/// a timeout error.
+const SERVER_RESTART_TIMEOUT: Duration = Duration::from_secs(90);
+
 /// A server the user is logging in to, its certificate taken to pin.
 struct Pending {
     pin: Pin,
@@ -97,6 +101,9 @@ pub struct ServerPanel {
     /// How updating the server goes, for an admin, and when that was read.
     update: Option<freya_protocol::ServerUpdate>,
     update_read: Option<std::time::Instant>,
+    /// Target version and start time while waiting for the server to finish restarting into an
+    /// installed update, so a brief disconnect during restart is shown as "restarting".
+    restarting_to: Option<(String, std::time::Instant)>,
     /// The connection code shown on this computer, for a new device, and until when; why
     /// none could be made.
     connection_code: Option<(String, SystemTime)>,
@@ -154,6 +161,7 @@ impl ServerPanel {
             invite_error: String::new(),
             update: None,
             update_read: None,
+            restarting_to: None,
             connection_code: None,
             connection_code_error: String::new(),
             login_waiting: false,
@@ -434,11 +442,7 @@ impl ServerPanel {
                         Err(e) => format!("Could not import: {e}"),
                     };
                 }
-                Done::Update(Ok(update)) => self.update = Some(update),
-                Done::Update(Err(e)) => {
-                    log::debug!("could not read how updating the server goes: {e}");
-                    self.update = None;
-                }
+                Done::Update(result) => self.apply_update_result(result),
             }
         }
         while let Ok(heard) = self.heard.1.try_recv() {
@@ -487,18 +491,120 @@ impl ServerPanel {
         self.spawn(move || Done::Users(remote.0.users().map_err(|e| e.to_string())));
     }
 
+    /// Applies a server update status poll result, keeping a smooth "restarting" state across
+    /// the brief disconnect while the server swaps itself and boots into the new version.
+    fn apply_update_result(&mut self, result: Result<freya_protocol::ServerUpdate, String>) {
+        match result {
+            Ok(mut update) => {
+                if update.state == "installed" && self.restarting_to.is_none() {
+                    let target = if update.version.is_empty() {
+                        self.update
+                            .as_ref()
+                            .map(|u| u.version.clone())
+                            .unwrap_or_default()
+                    } else {
+                        update.version.clone()
+                    };
+                    if !target.is_empty() {
+                        self.restarting_to = Some((target, std::time::Instant::now()));
+                    }
+                    update.state = "restarting".into();
+                    update.progress = 1.0;
+                    self.update = Some(update);
+                    return;
+                }
+                if let Some((target, started)) = self.restarting_to.clone() {
+                    if update.current == target {
+                        self.restarting_to = None;
+                        update.state = "updated".into();
+                        update.version = target;
+                        update.progress = 1.0;
+                        self.refresh_wanted = true;
+                        self.update = Some(update);
+                        return;
+                    }
+                    if update.state == "failed" {
+                        self.restarting_to = None;
+                        self.update = Some(update);
+                        return;
+                    }
+                    if started.elapsed() < SERVER_RESTART_TIMEOUT {
+                        update.state = "restarting".into();
+                        update.version = target;
+                        update.progress = 1.0;
+                        self.update = Some(update);
+                        return;
+                    }
+                    self.restarting_to = None;
+                }
+                self.update = Some(update);
+            }
+            Err(e) => {
+                if let Some((target, started)) = self.restarting_to.clone() {
+                    if started.elapsed() < SERVER_RESTART_TIMEOUT {
+                        let current = self
+                            .update
+                            .as_ref()
+                            .map(|u| u.current.clone())
+                            .unwrap_or_default();
+                        let notes = self
+                            .update
+                            .as_ref()
+                            .map(|u| u.notes.clone())
+                            .unwrap_or_default();
+                        self.update = Some(freya_protocol::ServerUpdate {
+                            state: "restarting".into(),
+                            current,
+                            version: target,
+                            notes,
+                            progress: 1.0,
+                            error: String::new(),
+                            can_install: true,
+                            page: String::new(),
+                        });
+                        return;
+                    }
+                    self.restarting_to = None;
+                    let current = self
+                        .update
+                        .as_ref()
+                        .map(|u| u.current.clone())
+                        .unwrap_or_default();
+                    self.update = Some(freya_protocol::ServerUpdate {
+                        state: "failed".into(),
+                        current,
+                        version: target,
+                        notes: String::new(),
+                        progress: 0.0,
+                        error: "Timed out waiting for the server to come back after updating."
+                            .into(),
+                        can_install: true,
+                        page: String::new(),
+                    });
+                    return;
+                }
+                log::debug!("could not read how updating the server goes: {e}");
+                self.update = None;
+            }
+        }
+    }
+
     /// Reads how updating the server goes, on a thread, when the account is an admin's: once a
-    /// minute, and every two seconds while the server looks or downloads.
+    /// minute, and every two seconds while the server looks, downloads or restarts.
     pub fn load_update(&mut self, remote: Option<Arc<Remote<Http>>>) {
         let admin = self.account.as_ref().is_some_and(|a| a.role == Role::Admin);
         let Some(remote) = remote.filter(|_| admin) else {
             self.update = None;
+            self.restarting_to = None;
             return;
         };
-        let busy = self
-            .update
-            .as_ref()
-            .is_some_and(|u| matches!(u.state.as_str(), "checking" | "downloading" | "installed"));
+        let busy = self.restarting_to.is_some()
+            || self.update.as_ref().is_some_and(|u| {
+                matches!(
+                    u.state.as_str(),
+                    "checking" | "downloading" | "installed" | "restarting"
+                )
+            });
         let every = std::time::Duration::from_secs(if busy { 2 } else { 60 });
         if self.update_read.is_some_and(|at| at.elapsed() < every) {
             return;
@@ -513,6 +619,11 @@ impl ServerPanel {
         let Some(remote) = remote else {
             return;
         };
+        self.restarting_to = None;
+        if let Some(update) = &mut self.update {
+            update.state = "checking".into();
+            update.error.clear();
+        }
         self.update_read = None;
         self.spawn(move || {
             let asked = remote.0.check_server_update();
@@ -541,6 +652,11 @@ impl ServerPanel {
         let Some(remote) = remote else {
             return;
         };
+        if let Some(update) = &mut self.update {
+            update.state = "downloading".into();
+            update.progress = 0.0;
+            update.error.clear();
+        }
         self.update_read = None;
         self.spawn(move || {
             let asked = remote.0.install_server_update();
@@ -676,6 +792,8 @@ impl ServerPanel {
         }
         self.account = None;
         self.info = None;
+        self.update = None;
+        self.restarting_to = None;
     }
 
     pub fn revoke(&mut self, remote: Option<&Remote<Http>>, device: &str) {
@@ -1107,6 +1225,10 @@ impl ServerPanel {
                 string(self.update.as_ref().map_or("", |u| u.current.as_str())),
             ),
             (
+                "update-notes",
+                string(self.update.as_ref().map_or("", |u| u.notes.as_str())),
+            ),
+            (
                 "update-progress",
                 Value::Number(self.update.as_ref().map_or(0.0, |u| f64::from(u.progress))),
             ),
@@ -1323,5 +1445,43 @@ mod initial_tests {
         assert_eq!(super::initial("alex"), "A");
         assert_eq!(super::initial("_émile"), "É");
         assert_eq!(super::initial(""), "");
+    }
+
+    #[test]
+    fn server_update_survives_restart_disconnect_and_marks_updated() {
+        let mut panel = super::ServerPanel::new();
+        let make = |state: &str, current: &str, version: &str| freya_protocol::ServerUpdate {
+            state: state.into(),
+            current: current.into(),
+            version: version.into(),
+            notes: "New features".into(),
+            progress: 1.0,
+            error: String::new(),
+            can_install: true,
+            page: String::new(),
+        };
+
+        panel.apply_update_result(Ok(make("available", "0.4.3", "0.4.4")));
+        assert_eq!(panel.update.as_ref().unwrap().state, "available");
+
+        // Server installs the update and begins restarting.
+        panel.apply_update_result(Ok(make("installed", "0.4.3", "0.4.4")));
+        assert_eq!(panel.update.as_ref().unwrap().state, "restarting");
+        assert!(panel.restarting_to.is_some());
+
+        // Brief disconnect while the old server exits and the new one boots: stays "restarting".
+        panel.apply_update_result(Err("connection refused".into()));
+        let status = panel.update.as_ref().expect("kept during restart");
+        assert_eq!(status.state, "restarting");
+        assert_eq!(status.version, "0.4.4");
+
+        // New server answers on the updated version: transitions to "updated" and requests refresh.
+        panel.apply_update_result(Ok(make("idle", "0.4.4", "")));
+        let status = panel.update.as_ref().unwrap();
+        assert_eq!(status.state, "updated");
+        assert_eq!(status.current, "0.4.4");
+        assert_eq!(status.version, "0.4.4");
+        assert!(panel.restarting_to.is_none());
+        assert!(panel.take_refresh_wanted());
     }
 }

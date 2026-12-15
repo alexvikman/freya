@@ -1305,6 +1305,7 @@ skin_api! {
         Server."update-state" => set_update_state, get_update_state;
         Server."update-version" => set_update_version, get_update_version;
         Server."update-current" => set_update_current, get_update_current;
+        Server."update-notes" => set_update_notes, get_update_notes;
         Server."update-progress" => set_update_progress, get_update_progress;
         Server."update-error" => set_update_error, get_update_error;
         Server."update-can-install" => set_update_can_install, get_update_can_install;

@@ -1397,12 +1397,14 @@ export global Server {
     /// there without anyone starting it.
     in property <bool> start-at-login: true;
     /// Updating the server, for an admin: "" while unknown, "idle", "checking", "up-to-date",
-    /// "available", "downloading", "installed" (the server restarts into it) or "failed"; the
-    /// version available and the running one; 0 to 1 while downloading; why it failed; and
-    /// whether the server installs it itself, or `install-update` opens its page here.
+    /// "available", "downloading", "installed", "restarting" (waiting for the updated server to
+    /// come back), "updated" (restarted into the new version) or "failed"; the version available
+    /// and the running one; release notes; 0 to 1 while downloading; why it failed; and whether
+    /// the server installs it itself, or `install-update` opens its page here.
     in property <string> update-state;
     in property <string> update-version;
     in property <string> update-current;
+    in property <string> update-notes;
     in property <float> update-progress;
     in property <string> update-error;
     in property <bool> update-can-install;

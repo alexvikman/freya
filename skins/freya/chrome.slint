@@ -612,6 +612,8 @@ export component Sidebar inherits Rectangle {
     callback show-section(string);
     /// The note that an update is available was clicked.
     callback show-update();
+    /// The note that a server update is available or in progress was clicked.
+    callback show-server-update();
     /// An item of the app's menu chosen.
     callback menu-action(string);
     /// As high as the toolbar beside it, so the panels below them start level.
@@ -705,6 +707,39 @@ export component Sidebar inherits Rectangle {
                     text: "Equalizer";
                     selected: root.view == "equalizer";
                     clicked => { root.selected("equalizer"); }
+                }
+            }
+        }
+        if Server.admin && (Server.update-state == "available" || Server.update-state == "downloading" || Server.update-state == "installed" || Server.update-state == "restarting" || Server.update-state == "updated"): VerticalLayout {
+            padding: 10px;
+            padding-bottom: 0;
+
+            Rectangle {
+                height: 34px;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Theme.divider;
+                background: server-pill-touch.has-hover ? Theme.hover : Theme.surface;
+                accessible-role: button;
+                accessible-label: server-pill-text.text;
+                accessible-action-default => { root.show-server-update(); }
+
+                server-pill-text := Text {
+                    x: 12px;
+                    width: parent.width - 24px;
+                    text: Server.update-state == "downloading" ? "Updating server… " + round(Server.update-progress * 100) + "%"
+                        : Server.update-state == "installed" || Server.update-state == "restarting" ? "Restarting server…"
+                        : Server.update-state == "updated" ? "Server updated to " + Server.update-current
+                        : "Server " + Server.update-version + " is available";
+                    font-size: 13px;
+                    font-weight: 600;
+                    color: Theme.accent-text;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                server-pill-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.show-server-update(); }
                 }
             }
         }
