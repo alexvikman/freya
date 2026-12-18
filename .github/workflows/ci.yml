@@ -3,7 +3,13 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "README.md"
+      - "docs/**.md"
   pull_request:
+    paths-ignore:
+      - "README.md"
+      - "docs/**.md"
   # The release workflow runs these same checks on the commit it releases.
   workflow_call:
 
@@ -68,7 +74,9 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: cargo-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
       # --locked: what is built and tested is what Cargo.lock says, which is what was vetted;
       # a stale lock fails instead of being updated quietly.
       - run: cargo clippy --locked --all-targets -- -D warnings
@@ -84,6 +92,19 @@ jobs:
           persist-credentials: false
       - name: Install cargo-deny, cargo-vet and cargo-about
         run: sudo sh ci/install-cargo-tools.sh cargo-deny cargo-vet cargo-about
+      # Cache Cargo's registry archives for regular CI so `cargo fetch` does not re-download every
+      # crate; release-triggered CI stays completely cache-free.
+      - name: Cache Cargo registry
+        if: github.workflow == 'CI' && github.ref_type != 'tag'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-registry-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-registry-${{ runner.os }}-
       - run: cargo deny --locked check
       - run: cargo vet --locked
       # The licenses shipped list the dependencies as they are (see docs/DEPENDENCIES.md).
