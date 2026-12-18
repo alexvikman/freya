@@ -2,7 +2,7 @@
 
 import { Player, PlaybackState, Radio, App, Server, StationRow, DirectoryStationRow, RadioShelfRow, RadioTagRow, RadioTagGroup } from "@freya/v1.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
-import { Page, Theme, Icons } from "theme.slint";
+import { Theme, Icons } from "theme.slint";
 import { Icon, LinkText, IconButton, TextButton, MenuSurface, FormField, PageTab, StepButton } from "controls.slint";
 
 /// How a stream sounds, as a small badge: "Hi-Res", "Lossless", "320 kbps".
@@ -716,8 +716,7 @@ export component RadioView inherits Rectangle {
     property <bool> filters-open: false;
     property <length> tile: 176px;
     property <length> gap: 16px;
-    /// The space beside its content in a wide window (see `Page`).
-    property <length> beside: Page.beside(root.width - 48px, Page.widest);
+    property <length> beside: 0px;
     property <int> fit: max(1, floor((self.width - 48px - 2 * self.beside + self.gap) / (self.tile + self.gap)));
     property <int> restores: App.restores;
     init => { root.restore-scroll(); }

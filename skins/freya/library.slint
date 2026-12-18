@@ -2,7 +2,7 @@
 
 import { Playlists, Library, App, Server, LibraryRow, AlbumPage, ArtistPage } from "@freya/v1.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
-import { Page, Theme, Icons } from "theme.slint";
+import { Theme, Icons } from "theme.slint";
 import { Icon, IconButton, MenuRow, TextButton, MenuHeading, MenuSurface, MenuDivider, FilterChip } from "controls.slint";
 import { RowMenuBody } from "queue.slint";
 import { PlaylistNameForm } from "playlist.slint";
@@ -868,6 +868,62 @@ component ArtistPageHead inherits Rectangle {
                 color: Theme.text;
                 vertical-alignment: center;
             }
+            // Column header aligned with PopularRow.
+            HorizontalLayout {
+                height: 36px;
+                padding-left: root.pad + 12px;
+                padding-right: root.pad + 12px;
+                spacing: 16px;
+
+                Text {
+                    width: 24px;
+                    text: "#";
+                    font-size: 14px;
+                    color: Theme.text-secondary;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+                Rectangle { width: 40px; }
+                Text {
+                    horizontal-stretch: 5;
+                    min-width: 0;
+                    preferred-width: 0;
+                    text: "Title";
+                    font-size: 14px;
+                    color: Theme.text-secondary;
+                    vertical-alignment: center;
+                }
+                Text {
+                    horizontal-stretch: 2;
+                    min-width: 60px;
+                    preferred-width: 0;
+                    text: "Plays";
+                    font-size: 14px;
+                    color: Theme.text-secondary;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    horizontal-stretch: max(0, min(4, (root.width - 800px) / 100px));
+                    min-width: 56px;
+                    preferred-width: 0;
+
+                    Icon {
+                        x: parent.width - self.width;
+                        width: 16px;
+                        height: 16px;
+                        data: Icons.clock;
+                        stroked: true;
+                        color: Theme.text-secondary;
+                    }
+                }
+            }
+            Rectangle {
+                x: root.pad;
+                width: root.width - 2 * root.pad;
+                height: 1px;
+                background: Theme.divider;
+            }
             for track[i] in Library.popular: PopularRow {
                 height: 56px;
                 entry: track;
@@ -1365,82 +1421,142 @@ component DiscographyAlbum inherits Rectangle {
     accessible-role: list-item;
     accessible-label: entry.title + ", " + entry.detail;
 
-    HorizontalLayout {
-        padding-left: 20px;
-        padding-right: 20px;
-        padding-top: 32px;
-        padding-bottom: 16px;
-        spacing: 20px;
+    VerticalLayout {
+        HorizontalLayout {
+            height: 188px;
+            padding-left: 24px;
+            padding-right: 24px;
+            padding-top: 32px;
+            padding-bottom: 16px;
+            spacing: 20px;
 
-        Rectangle {
-            width: 136px;
-            height: 136px;
-            border-radius: 6px;
-            clip: true;
-            background: Theme.surface;
+            Rectangle {
+                width: 136px;
+                height: 136px;
+                border-radius: 6px;
+                clip: true;
+                background: Theme.surface;
 
-            if root.cover-image.width > 0: Image {
-                width: parent.width;
-                height: parent.height;
-                source: root.cover-image;
-                image-fit: cover;
-            }
-            if root.cover-image.width == 0: Icon {
-                width: 40px;
-                height: 40px;
-                data: Icons.note;
-                stroked: true;
-                color: Theme.text-secondary;
-            }
-            TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.opened(); }
-            }
-        }
-        VerticalLayout {
-            horizontal-stretch: 1;
-            alignment: center;
-            spacing: 6px;
-
-            Text {
-                text: root.entry.title;
-                font-size: 26px;
-                font-weight: 700;
-                color: Theme.text;
-                overflow: elide;
-
+                if root.cover-image.width > 0: Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: root.cover-image;
+                    image-fit: cover;
+                }
+                if root.cover-image.width == 0: Icon {
+                    width: 40px;
+                    height: 40px;
+                    data: Icons.note;
+                    stroked: true;
+                    color: Theme.text-secondary;
+                }
                 TouchArea {
                     mouse-cursor: pointer;
                     clicked => { root.opened(); }
                 }
             }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 6px;
+
+                Text {
+                    text: root.entry.title;
+                    font-size: 26px;
+                    font-weight: 700;
+                    color: Theme.text;
+                    overflow: elide;
+
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.opened(); }
+                    }
+                }
+                Text {
+                    text: "Album · " + root.entry.detail;
+                    font-size: 14px;
+                    color: Theme.text-secondary;
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    padding-top: 8px;
+
+                    IconButton {
+                        icon: Icons.play;
+                        primary: true;
+                        size: 40px;
+                        label: "Play " + root.entry.title;
+                        tooltip: "Play";
+                        clicked => { Library.play(root.index); }
+                    }
+                    IconButton {
+                        icon: Icons.plus;
+                        stroked: true;
+                        size: 40px;
+                        label: "Add " + root.entry.title + " to Up Next";
+                        tooltip: "Add to Up Next";
+                        clicked => { Library.enqueue(root.index); }
+                    }
+                }
+            }
+        }
+        // Track table heading aligned with AlbumTrackRow below.
+        HorizontalLayout {
+            height: 36px;
+            padding-left: 36px;
+            padding-right: 36px;
+            spacing: 16px;
+
             Text {
-                text: "Album · " + root.entry.detail;
+                width: 30px;
+                text: "#";
                 font-size: 14px;
                 color: Theme.text-secondary;
+                horizontal-alignment: right;
+                vertical-alignment: center;
             }
-            HorizontalLayout {
-                alignment: start;
-                spacing: 8px;
-                padding-top: 8px;
+            Text {
+                horizontal-stretch: 5;
+                min-width: 0;
+                preferred-width: 0;
+                text: "Title";
+                font-size: 14px;
+                color: Theme.text-secondary;
+                vertical-alignment: center;
+            }
+            Text {
+                horizontal-stretch: 2;
+                min-width: 60px;
+                preferred-width: 0;
+                text: "Plays";
+                font-size: 14px;
+                color: Theme.text-secondary;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                horizontal-stretch: max(0, min(4, (root.width - 800px) / 100px));
+                min-width: 56px;
+                preferred-width: 0;
 
-                IconButton {
-                    icon: Icons.play;
-                    primary: true;
-                    size: 40px;
-                    label: "Play " + root.entry.title;
-                    tooltip: "Play";
-                    clicked => { Library.play(root.index); }
-                }
-                IconButton {
-                    icon: Icons.plus;
+                Icon {
+                    x: parent.width - self.width;
+                    width: 16px;
+                    height: 16px;
+                    data: Icons.clock;
                     stroked: true;
-                    size: 40px;
-                    label: "Add " + root.entry.title + " to Up Next";
-                    tooltip: "Add to Up Next";
-                    clicked => { Library.enqueue(root.index); }
+                    color: Theme.text-secondary;
                 }
             }
+            // Over the add buttons.
+            Rectangle { width: 30px; }
+        }
+        Rectangle {
+            x: 24px;
+            width: root.width - 48px;
+            height: 1px;
+            background: Theme.divider;
         }
     }
 }
@@ -1689,16 +1805,13 @@ component SearchPage inherits ScrollView {
 
     property <length> tile: 160px;
     property <length> gap: 20px;
-    /// The page's width, at most [`Page.widest`] in the middle of a wide window.
-    property <length> page-width: root.visible-width - 48px - 2 * Page.beside(root.visible-width - 48px, Page.widest);
+    property <length> page-width: root.visible-width - 48px;
     property <int> fit: max(1, floor((self.page-width + self.gap) / (self.tile + self.gap)));
 
     VerticalLayout {
         width: root.visible-width;
         alignment: start;
         padding: 24px;
-        padding-left: 24px + Page.beside(root.visible-width - 48px, Page.widest);
-        padding-right: 24px + Page.beside(root.visible-width - 48px, Page.widest);
         spacing: 32px;
 
         if Library.search-top >= 0 || Library.search-songs.count > 0: HorizontalLayout {
@@ -2018,7 +2131,7 @@ export component LibraryPanel inherits FocusScope {
     }
     property <length> artist-head-height: 340px + 88px
         + (Library.artist-page.summary != "" ? 150px : 0)
-        + (Library.popular.length > 0 ? 48px + Library.popular.length * 56px + (Library.artist-page.popular-count > 5 ? 40px : 0) : 0)
+        + (Library.popular.length > 0 ? 48px + 37px + Library.popular.length * 56px + (Library.artist-page.popular-count > 5 ? 40px : 0) : 0)
         + 56px
         + (Library.album-filters.length > 0 ? 44px : 0);
     /// Over the artists, and an artist's albums: how they are ordered and shown. The artist's
@@ -2028,7 +2141,7 @@ export component LibraryPanel inherits FocusScope {
     /// a heading of its own, nor a search's.
     property <bool> titled: !root.album-shown && !root.artist-page-shown && !Library.search-shown;
     property <length> options-height: root.titled ? 84px : options-shown ? 44px : 0;
-    property <length> album-head-height: 188px;
+    property <length> album-head-height: 225px;
     /// Recently Played and Most Played show when or how often each track was played.
     property <bool> played-column: Library.rows.length > 0 && Library.rows[0].played != "";
     property <bool> history-shown: Library.query == "" && (Library.section == "recently-played" || Library.section == "most-played");
@@ -2051,17 +2164,14 @@ export component LibraryPanel inherits FocusScope {
         }
         options-menu.show();
     }
-    /// The space beside a list's or a grid's content in a wide window, on each side (see
-    /// `Page`). Album, artist and playlist pages fill the width, as their headings do.
-    property <length> beside: Page.beside(root.width - root.letters-width - 48px, Page.widest);
+    /// Library pages fill the available width cleanly, matching artist and album pages.
+    property <length> beside: 0px;
     /// The letters beside the artists or albums, when shown.
     property <length> letters-width: Library.letters.length > 0 && (root.grid-shown || root.list-shown) ? 28px : 0;
     property <length> table-row-height: 34px;
     // The grid fits as many columns of at least `tile-min` as it can, and stretches them to fill
     // the width.
-    // An artist's page fills the width, as album and playlist pages do; the grids of the
-    // library's sections keep to the middle (see `Page`).
-    property <length> grid-pad: 24px + (root.artist-page-shown ? 0 : root.beside);
+    property <length> grid-pad: 24px;
     property <length> grid-gap: 20px;
     property <length> tile-min: 150px;
     property <int> columns: max(1, floor((grid.visible-width - 2 * grid-pad + grid-gap) / (tile-min + grid-gap)));
@@ -2254,12 +2364,15 @@ export component LibraryPanel inherits FocusScope {
         y: root.options-height;
         height: root.height - root.options-height;
 
-        if root.table-shown && Library.rows.length > 0: HorizontalLayout {
-            padding-left: root.beside;
-            padding-right: root.beside;
-
+        if root.table-shown && Library.rows.length > 0: VerticalLayout {
             TrackTableHeader {
                 played-label: !root.played-column ? "" : Library.section == "most-played" ? "Plays" : "Last played";
+            }
+            Rectangle {
+                x: 24px;
+                width: parent.width - 36px;
+                height: 1px;
+                background: Theme.divider;
             }
         }
         table := ListView {
