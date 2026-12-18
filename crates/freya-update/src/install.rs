@@ -1,11 +1,11 @@
 //! Puts a downloaded release in place of the running program, Freya or Freya Server, and
 //! starts the new one once this one has ended.
 //!
-//! A program replaces itself where it owns the file or folder it runs from: the app bundle on
-//! macOS, the AppImage on Linux, and a writable install folder on Windows (such as the per-user
-//! server install or a portable copy). A `.deb` belongs to the package manager and a
-//! per-machine Windows installer in Program Files requires elevation, so those are only told
-//! about an update.
+//! A program replaces itself where it can: the app bundle on macOS, the AppImage on Linux, a
+//! writable install folder on Windows (portable `.zip` or per-user `.msi`, updating silently via
+//! `.zip`), or a per-machine Windows `.msi` install in Program Files (upgrading via `msiexec
+//! /passive` and relaunching automatically). A `.deb` belongs to the package manager, so it is
+//! only told about an update.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -33,6 +33,19 @@ pub enum Place {
     /// A Windows executable in a folder writable by the current user, e.g.
     /// `%LOCALAPPDATA%\Programs\Freya Server\freya-server.exe`.
     WindowsExe(PathBuf),
+    /// A Windows executable installed per-machine (e.g. under `Program Files`): upgraded via
+    /// the verified `.msi` installer (`msiexec /i ... /passive /norestart`) and relaunched.
+    WindowsMsi { exe: PathBuf, staging: PathBuf },
+}
+
+/// Private per-user staging path for a verified Windows `.msi` update of `product`.
+#[cfg(target_os = "windows")]
+fn msi_staging_path(product: Product) -> PathBuf {
+    let base = freya_dirs::of(product.name())
+        .map(|dirs| dirs.cache)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("updates")
+        .join(format!("{}-update.msi", product.asset_prefix()))
 }
 
 /// Tests whether the current process can create files in `dir` without leaving anything behind.
@@ -90,15 +103,23 @@ impl Target {
             #[cfg(target_os = "windows")]
             {
                 let exe = std::env::current_exe().ok()?;
-                let is_exe = exe
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+                let expected = windows_files(product)[0];
+                let matches_product = exe
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(expected));
                 let dir = exe.parent()?;
-                if !is_exe || !can_write_in(dir) {
+                if !matches_product {
                     return None;
                 }
-                Place::WindowsExe(exe)
+                if can_write_in(dir) {
+                    Place::WindowsExe(exe)
+                } else {
+                    Place::WindowsMsi {
+                        exe,
+                        staging: msi_staging_path(product),
+                    }
+                }
             }
             #[cfg(not(target_os = "windows"))]
             return None;
@@ -114,12 +135,16 @@ impl Target {
             Place::MacApp(_) => format!("{product}-{version}-macos-{arch}.app.zip"),
             Place::AppImage(_) => format!("{product}-{version}-linux-{arch}.AppImage"),
             Place::WindowsExe(_) => format!("{product}-{version}-windows-{arch}.zip"),
+            Place::WindowsMsi { .. } => format!("{product}-{version}-windows-{arch}.msi"),
         }
     }
 
     fn path(&self) -> &Path {
         match &self.place {
-            Place::MacApp(path) | Place::AppImage(path) | Place::WindowsExe(path) => path,
+            Place::MacApp(path)
+            | Place::AppImage(path)
+            | Place::WindowsExe(path)
+            | Place::WindowsMsi { exe: path, .. } => path,
         }
     }
 
@@ -138,6 +163,7 @@ impl Target {
             Place::MacApp(app) => self.install_app(app, package),
             Place::AppImage(image) => self.install_image(image, package),
             Place::WindowsExe(exe) => self.install_windows(exe, package),
+            Place::WindowsMsi { staging, .. } => self.stage_windows_msi(staging, package),
         }
     }
 
@@ -272,6 +298,20 @@ impl Target {
         Ok(())
     }
 
+    /// Stages a verified Windows `.msi` package in the user's private cache directory; `restart`
+    /// waits for this process to exit, runs `msiexec /i ... /passive /norestart`, and relaunches.
+    fn stage_windows_msi(&self, staging: &Path, msi_bytes: &[u8]) -> Result<()> {
+        if msi_bytes.is_empty() {
+            bail!("the downloaded Windows installer is empty");
+        }
+        if let Some(dir) = staging.parent() {
+            std::fs::create_dir_all(dir)
+                .with_context(|| format!("could not create {}", dir.display()))?;
+        }
+        write_new(staging, msi_bytes, 0o600)
+            .with_context(|| format!("could not write {}", staging.display()))
+    }
+
     /// Starts the installed Freya once this process has ended. The program is started directly,
     /// not through `open`, so it runs with this one's environment.
     pub fn restart(&self) -> Result<()> {
@@ -283,11 +323,20 @@ impl Target {
             }
             Place::AppImage(image) => spawn_unix_restart(image),
             Place::WindowsExe(exe) => spawn_windows_restart(self.product, exe),
+            Place::WindowsMsi { exe, staging } => spawn_windows_msi_upgrade(staging, exe),
         }
     }
 
     /// Removes what an earlier update left beside the app.
     pub fn clean_up(&self) {
+        if let Place::WindowsMsi { staging, .. } = &self.place {
+            if staging.exists()
+                && let Err(e) = remove(staging)
+            {
+                log::debug!("could not remove {}: {e}", staging.display());
+            }
+            return;
+        }
         if let Place::WindowsExe(exe) = &self.place {
             if let Some(dir) = exe.parent() {
                 for name in windows_files(self.product) {
@@ -385,6 +434,42 @@ fn spawn_windows_restart(product: Product, exe: &Path) -> Result<()> {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd.spawn().context("could not start the new version")?;
+    Ok(())
+}
+
+/// Waits for the current Windows process to exit, runs the staged `.msi` upgrade with `/passive`
+/// (unattended progress UI; prompts UAC once when upgrading a per-machine install), removes the
+/// temporary `.msi`, and relaunches `exe` if the upgrade succeeded.
+fn spawn_windows_msi_upgrade(msi: &Path, exe: &Path) -> Result<()> {
+    let script = concat!(
+        "Wait-Process -Id ([int]$env:FREYA_WAIT_PID) -ErrorAction SilentlyContinue; ",
+        "$p = Start-Process -FilePath msiexec.exe -ArgumentList @('/i', $env:FREYA_UPDATE_MSI, '/passive', '/norestart') -Wait -PassThru; ",
+        "Remove-Item -LiteralPath $env:FREYA_UPDATE_MSI -Force -ErrorAction SilentlyContinue; ",
+        "if ($p -and ($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010)) { Start-Process -FilePath $env:FREYA_RESTART_EXE }"
+    );
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-Command",
+        script,
+    ])
+    .env("FREYA_WAIT_PID", std::process::id().to_string())
+    .env("FREYA_UPDATE_MSI", msi)
+    .env("FREYA_RESTART_EXE", exe)
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.spawn()
+        .context("could not start the Windows installer")?;
     Ok(())
 }
 
@@ -604,6 +689,30 @@ mod windows_tests {
         assert!(target.install(&bad).is_err());
         assert_eq!(std::fs::read(&exe).unwrap(), b"new-server");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stages_and_cleans_up_windows_msi() {
+        let dir = std::env::temp_dir().join(format!("freya-win-msi-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let staged = dir.join("updates").join("Freya-update.msi");
+        let target = Target {
+            product: Product::Freya,
+            place: Place::WindowsMsi {
+                exe: PathBuf::from(r"C:\Program Files\Freya\freya.exe"),
+                staging: staged.clone(),
+            },
+        };
+        assert_eq!(
+            target.asset("0.5.1"),
+            format!("Freya-0.5.1-windows-{}.msi", std::env::consts::ARCH)
+        );
+        assert!(target.install(b"").is_err());
+        target.install(b"fake-msi-bytes").unwrap();
+        assert_eq!(std::fs::read(&staged).unwrap(), b"fake-msi-bytes");
+        target.clean_up();
+        assert!(!staged.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
