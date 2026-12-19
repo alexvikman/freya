@@ -348,23 +348,27 @@ jobs:
           subject-checksums: dist/SHA256SUMS
       - name: Release notes
         run: |
-          previous=$(git describe --tags --abbrev=0 "$TAG^" 2>/dev/null || true)
-          {
-            echo "## Changes"
-            echo
-            git log --no-merges --format='- %s' ${previous:+"$previous.."}"$TAG" |
-              grep -v '^- Release [0-9]' || true
-            echo
-            echo "## Install"
-            echo
-            echo "Freya plays the library of a Freya Server. Install \`FreyaServer\` on the computer that keeps your music, and \`Freya\` on each one you play it on; on one computer, both."
-            echo
-            echo "- **macOS:** the \`.dmg\` (Apple Silicon: \`aarch64\`, Intel: \`x86_64\`). Not notarized yet: the first time, right-click the app and choose Open."
-            echo "- **Windows:** the \`.msi\` installer (or portable \`.zip\`); both update themselves in-app. Not signed yet, so SmartScreen asks first."
-            echo "- **Linux:** the \`.AppImage\` (which updates itself) or the \`.deb\`."
-            echo
-            echo "Freya and Freya Server find later releases themselves and install them when you say so. Every file is listed in \`SHA256SUMS\`, signed with Freya's release key; see [RELEASING.md](https://github.com/${GITHUB_REPOSITORY}/blob/$TAG/docs/RELEASING.md) to check it by hand."
-          } > "$RUNNER_TEMP/notes.md"
+          if [ -f "docs/releases/$TAG.md" ]; then
+            cp "docs/releases/$TAG.md" "$RUNNER_TEMP/notes.md"
+          else
+            previous=$(git describe --tags --abbrev=0 "$TAG^" 2>/dev/null || true)
+            {
+              echo "## Changes"
+              echo
+              git log --no-merges --format='- %s' ${previous:+"$previous.."}"$TAG" |
+                grep -v '^- Release [0-9]' || true
+              echo
+              echo "## Install"
+              echo
+              echo "Freya plays the library of a Freya Server. Install \`FreyaServer\` on the computer that keeps your music, and \`Freya\` on each one you play it on; on one computer, both."
+              echo
+              echo "- **macOS:** the \`.dmg\` (Apple Silicon: \`aarch64\`, Intel: \`x86_64\`). Not notarized yet: the first time, right-click the app and choose Open."
+              echo "- **Windows:** the \`.msi\` installer (or portable \`.zip\`); both update themselves in-app. Not signed yet, so SmartScreen asks first."
+              echo "- **Linux:** the \`.AppImage\` (which updates itself) or the \`.deb\`."
+              echo
+              echo "Freya and Freya Server find later releases themselves and install them when you say so. Every file is listed in \`SHA256SUMS\`, signed with Freya's release key; see [RELEASING.md](https://github.com/${GITHUB_REPOSITORY}/blob/$TAG/docs/RELEASING.md) to check it by hand."
+            } > "$RUNNER_TEMP/notes.md"
+          fi
           cat "$RUNNER_TEMP/notes.md"
       - name: Publish
         env:
