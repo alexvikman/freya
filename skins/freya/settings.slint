@@ -868,7 +868,64 @@ export component SettingsView inherits Rectangle {
                 }
             }
 
-            if root.tab == "server" && Server.admin: SettingsSection {
+            if root.tab == "server" && Server.admin && (Server.state == "connected" || Server.state == "version") && Server.update-state != "": SettingsSection {
+                title: "Updates";
+
+                SettingsRow {
+                    label: Server.update-state == "available" ? "Freya Server " + Server.update-version + " is available"
+                        : Server.update-state == "updated" ? "Freya Server updated to " + Server.update-current
+                        : "Freya Server " + Server.update-current;
+                    detail: Server.update-state == "available"
+                        ? (Server.update-can-install ? "Running " + Server.update-current + ". Updates and restarts automatically."
+                            : "Running " + Server.update-current + ". Download and install the update on the server computer.")
+                        : Server.update-state == "downloading" ? "Downloading " + Server.update-version + "… " + round(Server.update-progress * 100) + "%"
+                        : Server.update-state == "installed" || Server.update-state == "restarting" ? "Restarting as " + Server.update-version + "…"
+                        : Server.update-state == "updated" ? "Server restarted into the new version."
+                        : Server.update-state == "checking" ? "Checking for updates…"
+                        : Server.update-state == "up-to-date" ? "Up to date."
+                        : Server.update-state == "failed" ? Server.update-error
+                        : "Checks daily and installs only when you confirm.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        if Server.update-state == "available": TextButton {
+                            text: Server.update-can-install ? "Update Server…" : "Download…";
+                            primary: true;
+                            clicked => { root.show-server-update(); }
+                        }
+                        if Server.update-state == "downloading" || Server.update-state == "installed" || Server.update-state == "restarting": TextButton {
+                            text: "Details…";
+                            clicked => { root.show-server-update(); }
+                        }
+                        if Server.update-state != "available" && Server.update-state != "downloading" && Server.update-state != "installed" && Server.update-state != "restarting": TextButton {
+                            text: Server.update-state == "checking" ? "Checking…" : "Check for Updates";
+                            clicked => { Server.check-update(); }
+                        }
+                    }
+                }
+                if Server.update-state == "downloading" || Server.update-state == "installed" || Server.update-state == "restarting": Rectangle {
+                    height: 16px;
+
+                    Rectangle {
+                        x: 16px;
+                        y: 0px;
+                        width: parent.width - 32px;
+                        height: 4px;
+                        border-radius: 2px;
+                        background: Theme.track;
+
+                        Rectangle {
+                            x: 0;
+                            width: parent.width * (Server.update-state == "downloading" ? max(0.04, min(1, Server.update-progress)) : 1);
+                            border-radius: 2px;
+                            background: Theme.accent;
+                        }
+                    }
+                }
+            }
+
+            if root.tab == "server" && Server.state == "connected" && Server.admin: SettingsSection {
                 title: "Freya Server";
 
                 SettingsRow {
@@ -970,62 +1027,9 @@ export component SettingsView inherits Rectangle {
                         }
                     }
                 }
-                if Server.update-state != "": SettingsRow {
-                    divided: true;
-                    label: Server.update-state == "available" ? "Freya Server " + Server.update-version + " is available"
-                        : Server.update-state == "updated" ? "Freya Server updated to " + Server.update-current
-                        : "Freya Server " + Server.update-current;
-                    detail: Server.update-state == "available"
-                        ? (Server.update-can-install ? "Running " + Server.update-current + ". Updates and restarts automatically."
-                            : "Running " + Server.update-current + ". Download and install the update on the server computer.")
-                        : Server.update-state == "downloading" ? "Downloading " + Server.update-version + "… " + round(Server.update-progress * 100) + "%"
-                        : Server.update-state == "installed" || Server.update-state == "restarting" ? "Restarting as " + Server.update-version + "…"
-                        : Server.update-state == "updated" ? "Server restarted into the new version."
-                        : Server.update-state == "checking" ? "Checking for updates…"
-                        : Server.update-state == "up-to-date" ? "Up to date."
-                        : Server.update-state == "failed" ? Server.update-error
-                        : "Checks daily and installs only when you confirm.";
-
-                    VerticalLayout {
-                        alignment: center;
-
-                        if Server.update-state == "available": TextButton {
-                            text: Server.update-can-install ? "Update Server…" : "Download…";
-                            primary: true;
-                            clicked => { root.show-server-update(); }
-                        }
-                        if Server.update-state == "downloading" || Server.update-state == "installed" || Server.update-state == "restarting": TextButton {
-                            text: "Details…";
-                            clicked => { root.show-server-update(); }
-                        }
-                        if Server.update-state != "available" && Server.update-state != "downloading" && Server.update-state != "installed" && Server.update-state != "restarting": TextButton {
-                            text: Server.update-state == "checking" ? "Checking…" : "Check for Updates";
-                            clicked => { Server.check-update(); }
-                        }
-                    }
-                }
-                if Server.update-state == "downloading" || Server.update-state == "installed" || Server.update-state == "restarting": Rectangle {
-                    height: 16px;
-
-                    Rectangle {
-                        x: 16px;
-                        y: 0px;
-                        width: parent.width - 32px;
-                        height: 4px;
-                        border-radius: 2px;
-                        background: Theme.track;
-
-                        Rectangle {
-                            x: 0;
-                            width: parent.width * (Server.update-state == "downloading" ? max(0.04, min(1, Server.update-progress)) : 1);
-                            border-radius: 2px;
-                            background: Theme.accent;
-                        }
-                    }
-                }
             }
 
-            if root.tab == "server" && Server.owner: SettingsSection {
+            if root.tab == "server" && Server.state == "connected" && Server.owner: SettingsSection {
                 title: "Backup & Transfer";
 
                 SettingsRow {

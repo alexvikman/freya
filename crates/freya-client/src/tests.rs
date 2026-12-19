@@ -761,8 +761,17 @@ fn only_a_device_with_a_token_is_answered() {
     let server = Server::start("127.0.0.1:0", freya_server::handler(served)).unwrap();
     let address = format!("http://{}", server.address());
 
-    // Without a token, only the version.
+    // Without a token, only the version (including wire protocol and capabilities).
     let stranger = connect(&address, None, None);
+    let version = stranger.0.server_version().unwrap();
+    assert_eq!(version.version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(version.protocol, Some(freya_protocol::PROTOCOL_VERSION));
+    assert_eq!(
+        version.min_client_protocol,
+        Some(freya_protocol::MIN_CLIENT_PROTOCOL)
+    );
+    assert!(version.has_capability("server-update"));
+    assert!(check_protocol(&version).is_ok());
     assert!(stranger.0.version().is_ok());
     assert!(stranger.stats().is_err());
     assert!(stranger.events().is_err());
@@ -1762,10 +1771,47 @@ mod erased {
 }
 
 #[test]
-fn only_a_server_of_freyas_own_version_is_used() {
-    assert!(same_version(env!("CARGO_PKG_VERSION")).is_ok());
-    let older = same_version("0.0.1").unwrap_err();
-    assert!(older.contains("Update Freya Server"), "{older}");
-    let newer = same_version("999.0.0").unwrap_err();
-    assert!(newer.contains("Update Freya to"), "{newer}");
+fn protocol_compatibility_allows_different_app_versions_on_same_protocol() {
+    use freya_protocol::ServerVersion;
+
+    // Current server version matches.
+    let current = ServerVersion::current(env!("CARGO_PKG_VERSION"));
+    assert!(check_protocol(&current).is_ok());
+
+    // Legacy 0.5.0 / 0.5.1 servers that omit protocol fields infer protocol 1 and stay compatible.
+    let legacy_050: ServerVersion = serde_json::from_str(r#"{"version":"0.5.0"}"#).unwrap();
+    assert!(check_protocol(&legacy_050).is_ok());
+    let legacy_051: ServerVersion = serde_json::from_str(r#"{"version":"0.5.1"}"#).unwrap();
+    assert!(check_protocol(&legacy_051).is_ok());
+
+    // Newer app versions on the same protocol stay compatible.
+    let newer_app = ServerVersion {
+        version: "0.9.0".into(),
+        protocol: Some(freya_protocol::PROTOCOL_VERSION),
+        min_client_protocol: Some(freya_protocol::PROTOCOL_VERSION),
+        capabilities: vec!["server-update".into()],
+    };
+    assert!(check_protocol(&newer_app).is_ok());
+
+    // Pre-protocol-1 servers (0.4.x) are rejected as too old.
+    let old_043: ServerVersion = serde_json::from_str(r#"{"version":"0.4.3"}"#).unwrap();
+    let err = check_protocol(&old_043).unwrap_err();
+    assert!(err.server_too_old);
+    assert!(err.message.contains("Update Freya Server"), "{err}");
+
+    // Future breaking bump: server older than client's min_server_protocol.
+    let err = check_protocol_with(&current, 2, 2, "1.0.0").unwrap_err();
+    assert!(err.server_too_old);
+    assert!(err.message.contains("Update Freya Server"), "{err}");
+
+    // Future breaking bump: server requires a newer client protocol.
+    let future_breaking = ServerVersion {
+        version: "2.0.0".into(),
+        protocol: Some(2),
+        min_client_protocol: Some(2),
+        capabilities: vec![],
+    };
+    let err = check_protocol(&future_breaking).unwrap_err();
+    assert!(!err.server_too_old);
+    assert!(err.message.contains("Update Freya to"), "{err}");
 }

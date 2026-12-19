@@ -51,6 +51,10 @@ impl App {
             self.radio.connect(Arc::clone(&connected.server));
             self.lastfm.use_server(connected.server, connected.lastfm);
         }
+        if let Some(rescue) = self.library.take_rescue() {
+            self.server
+                .connected(Some(rescue.remote.as_ref()), rescue.account, None);
+        }
     }
 
     /// Shows the library of the server `chosen`, which the user just logged in to; this

@@ -325,8 +325,11 @@ pub struct LibraryPanel {
     plays_written: (Sender<bool>, Receiver<bool>),
     /// What connecting to the server gives, on a thread of its own; and what it found for the
     /// app, until the app takes it.
-    connecting: Option<Receiver<Result<Connection, (&'static str, String)>>>,
+    connecting: Option<Receiver<Result<Connection, ConnectFailure>>>,
     found: Option<Connected>,
+    /// Authenticated remote & account kept on `"version"` mismatch so admins can still update
+    /// an incompatible server directly from Settings → Server.
+    rescue: Option<RescueConnection>,
     /// The same for the covers and pictures, and whether they are lined up to be made then.
     asking_pictures: Option<std::sync::mpsc::Receiver<()>>,
     prepare_after: bool,
@@ -563,6 +566,7 @@ impl LibraryPanel {
             plays_written: std::sync::mpsc::channel(),
             connecting: None,
             found: None,
+            rescue: None,
             asking_pictures: None,
             prepare_after: false,
             asking_playing: None,

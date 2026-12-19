@@ -983,11 +983,18 @@ impl Http {
         }
     }
 
-    /// The server's version; an error when none answers.
-    pub fn version(&self) -> ApiResult<String> {
+    /// The server's version and wire protocol info; an error when none answers.
+    pub fn server_version(&self) -> ApiResult<freya_protocol::ServerVersion> {
         let answer = self.get("/version").call().map_err(failed)?;
-        let version = small_json(answer)?;
-        Ok(version["version"].as_str().unwrap_or_default().to_owned())
+        match read_at_most(answer, MAX_SMALL)? {
+            (200, body) => serde_json::from_slice(&body).map_err(failed),
+            (status, body) => Err(error(status, &body)),
+        }
+    }
+
+    /// The server's version string; an error when none answers.
+    pub fn version(&self) -> ApiResult<String> {
+        self.server_version().map(|v| v.version)
     }
 
     /// The event stream, opened.
@@ -1533,22 +1540,61 @@ fn follow_events(http: &Http, mut stream: ureq::BodyReader<'static>, tell: &Send
     }
 }
 
-/// Whether a server of `version` can be used: for now only one of Freya's own version, as
-/// the API still changes between versions. Otherwise, which of the two to update.
-pub fn same_version(version: &str) -> Result<(), String> {
-    let ours = env!("CARGO_PKG_VERSION");
-    if version == ours {
-        return Ok(());
+/// Why a server's wire protocol is incompatible with this client.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProtocolMismatch {
+    pub message: String,
+    /// `true` when the server is too old and should be updated; `false` when the client is too old.
+    pub server_too_old: bool,
+}
+
+impl std::fmt::Display for ProtocolMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
     }
-    let parts = |v: &str| -> Vec<u64> { v.split('.').map(|p| p.parse().unwrap_or(0)).collect() };
-    let update = if parts(version) < parts(ours) {
-        "Update Freya Server to match."
-    } else {
-        "Update Freya to match."
-    };
-    Err(format!(
-        "The server is version {version}, and Freya {ours}. {update}"
-    ))
+}
+
+/// Whether a server advertising `server` speaks a wire protocol compatible with this client.
+///
+/// Different app versions (for example client `0.5.2` with server `0.5.0`) are compatible as
+/// long as their wire protocol versions overlap.
+pub fn check_protocol(server: &freya_protocol::ServerVersion) -> Result<(), ProtocolMismatch> {
+    check_protocol_with(
+        server,
+        freya_protocol::PROTOCOL_VERSION,
+        freya_protocol::MIN_SERVER_PROTOCOL,
+        env!("CARGO_PKG_VERSION"),
+    )
+}
+
+/// Protocol compatibility check with explicit client parameters, used by tests.
+pub fn check_protocol_with(
+    server: &freya_protocol::ServerVersion,
+    client_protocol: u32,
+    min_server_protocol: u32,
+    client_version: &str,
+) -> Result<(), ProtocolMismatch> {
+    let server_protocol = server.effective_protocol();
+    let min_client_protocol = server.effective_min_client_protocol();
+    if server_protocol < min_server_protocol {
+        return Err(ProtocolMismatch {
+            message: format!(
+                "The server is version {} (protocol {server_protocol}), which is too old for Freya {client_version}. Update Freya Server to match.",
+                server.version
+            ),
+            server_too_old: true,
+        });
+    }
+    if client_protocol < min_client_protocol {
+        return Err(ProtocolMismatch {
+            message: format!(
+                "The server is version {} (requires protocol {min_client_protocol}), and Freya {client_version} speaks protocol {client_protocol}. Update Freya to match.",
+                server.version
+            ),
+            server_too_old: false,
+        });
+    }
+    Ok(())
 }
 
 /// Writes `bytes` to `file` through a new file renamed over it, readable and writable by the

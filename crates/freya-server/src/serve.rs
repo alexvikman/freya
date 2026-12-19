@@ -12,7 +12,8 @@
 //!   smaller for a slow network (see [`crate::smaller`]).
 //! - `GET /events`: what happens at the server, as it happens: one [`ServiceEvent`] in JSON
 //!   a line, and an empty line now and then while nothing does.
-//! - `GET /version`: `{"version": ...}`.
+//! - `GET /version`: [`freya_protocol::ServerVersion`] (`version`, `protocol`,
+//!   `min_client_protocol`, `capabilities`).
 //! - `GET /info`: what the server is called, where it takes clients on other computers and
 //!   its certificate's fingerprint, as it answers those looking for it.
 //! - `GET /certificate`: the server's TLS certificate, in DER, for a client to pin the first
@@ -368,10 +369,14 @@ fn answer(served: &Served, answers: &Answers, request: Request) -> Response {
             Ok(info) => Response::json(200, &info),
             Err(e) => Response::error(500, e),
         },
-        ("GET", "/version") => Response::json(
-            200,
-            &serde_json::json!({ "version": env!("CARGO_PKG_VERSION") }),
-        ),
+        ("GET", "/version") => {
+            match serde_json::to_value(freya_protocol::ServerVersion::current(env!(
+                "CARGO_PKG_VERSION"
+            ))) {
+                Ok(version) => Response::json(200, &version),
+                Err(e) => Response::error(500, e),
+            }
+        }
         // Updating the server, by an admin: listeners are kept from it above.
         ("GET", "/server/update") => match &served.updates {
             Some(updates) => match serde_json::to_value(updates.status()) {

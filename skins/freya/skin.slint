@@ -595,6 +595,7 @@ export component FreyaSkin inherits Window {
                                 }
                                 show-view(view) => { root.show(view); }
                                 show-server => { root.show-server(); }
+                                show-server-update => { server-update-popup.show(); }
                                 manage-folders => { root.manage-folders(); }
                             }
                             if root.view == "playlist": PlaylistView {

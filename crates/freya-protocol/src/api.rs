@@ -606,7 +606,87 @@ pub fn is_checksum(checksum: &str) -> bool {
 }
 
 /// Where the API is served, under the server's address.
+/// Where the API lives on the server's HTTP interface.
 pub const API_PATH: &str = "/api/v1";
+
+/// The wire protocol spoken by this build of Freya and Freya Server.
+///
+/// Only bump when making an incompatible wire change (removing or renaming an existing field or
+/// RPC method, or changing an existing field's type or RPC argument arity). Purely additive
+/// changes — new optional fields with `#[serde(default)]`, new RPC methods, or new capabilities —
+/// stay on the same protocol version so clients and servers across releases remain compatible.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Oldest server protocol version this client can operate its library against.
+pub const MIN_SERVER_PROTOCOL: u32 = 1;
+
+/// Oldest client protocol version this server accepts.
+pub const MIN_CLIENT_PROTOCOL: u32 = 1;
+
+/// Capabilities advertised by Freya Server on `GET /api/v1/version`.
+pub const SERVER_CAPABILITIES: &[&str] = &["server-update"];
+
+/// What `GET /api/v1/version` answers.
+///
+/// Servers from `0.5.0` and `0.5.1` only returned `{"version": "..."}` without protocol fields;
+/// those fields default to `None` / empty so clients infer protocol `1` for `0.5.x` servers and
+/// stay compatible out of the box.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct ServerVersion {
+    pub version: String,
+    /// Wire protocol version spoken by the server; `None` on servers before `0.5.2`.
+    #[serde(default)]
+    pub protocol: Option<u32>,
+    /// Oldest client protocol version the server accepts; `None` on servers before `0.5.2`.
+    #[serde(default)]
+    pub min_client_protocol: Option<u32>,
+    /// Optional feature flags supported by the server.
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+}
+
+impl ServerVersion {
+    /// What this build of Freya Server answers on `GET /api/v1/version`.
+    pub fn current(version: impl Into<String>) -> Self {
+        Self {
+            version: version.into(),
+            protocol: Some(PROTOCOL_VERSION),
+            min_client_protocol: Some(MIN_CLIENT_PROTOCOL),
+            capabilities: SERVER_CAPABILITIES
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+        }
+    }
+
+    /// Effective wire protocol version of the server.
+    ///
+    /// Servers before `0.5.2` did not include `protocol` in `/version`; `0.5.x` speaks protocol 1,
+    /// while `0.4.x` and earlier spoke pre-1 protocols.
+    pub fn effective_protocol(&self) -> u32 {
+        if let Some(p) = self.protocol {
+            return p;
+        }
+        let mut parts = self
+            .version
+            .split('.')
+            .map(|p| p.parse::<u64>().unwrap_or(0));
+        let major = parts.next().unwrap_or(0);
+        let minor = parts.next().unwrap_or(0);
+        if major > 0 || minor >= 5 { 1 } else { 0 }
+    }
+
+    /// Effective minimum client protocol accepted by the server.
+    pub fn effective_min_client_protocol(&self) -> u32 {
+        self.min_client_protocol
+            .unwrap_or_else(|| self.effective_protocol())
+    }
+
+    /// Whether the server advertised the named capability.
+    pub fn has_capability(&self, name: &str) -> bool {
+        self.capabilities.iter().any(|c| c == name)
+    }
+}
 /// Where Freya on a computer takes the browser back after logging in, at
 /// `http://127.0.0.1:{CALLBACK_PORT}/callback`, and opens a server's pages: the only place a
 /// server sends a login's code.
@@ -753,5 +833,102 @@ mod tests {
                 "{call} is not the library's"
             );
         }
+    }
+
+    #[test]
+    fn server_version_infers_protocol_for_legacy_servers_and_ignores_unknown_fields() {
+        let legacy_050: ServerVersion = serde_json::from_str(r#"{"version":"0.5.0"}"#).unwrap();
+        assert_eq!(legacy_050.version, "0.5.0");
+        assert_eq!(legacy_050.protocol, None);
+        assert_eq!(legacy_050.effective_protocol(), 1);
+        assert_eq!(legacy_050.effective_min_client_protocol(), 1);
+
+        let legacy_043: ServerVersion = serde_json::from_str(r#"{"version":"0.4.3"}"#).unwrap();
+        assert_eq!(legacy_043.effective_protocol(), 0);
+        assert_eq!(legacy_043.effective_min_client_protocol(), 0);
+
+        let future: ServerVersion = serde_json::from_str(
+            r#"{
+                "version": "0.9.0",
+                "protocol": 1,
+                "min_client_protocol": 1,
+                "capabilities": ["server-update", "future-feature"],
+                "unseen_future_field": true
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(future.effective_protocol(), 1);
+        assert_eq!(future.effective_min_client_protocol(), 1);
+        assert!(future.has_capability("server-update"));
+        assert!(future.has_capability("future-feature"));
+
+        let current = ServerVersion::current("0.5.2");
+        let encoded = serde_json::to_string(&current).unwrap();
+        let decoded: ServerVersion = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, current);
+    }
+
+    #[test]
+    fn protocol_v1_golden_management_and_library_payloads_deserialize() {
+        // Frozen management endpoints (/account, /server/update, /info) must remain
+        // backwards- and forwards-compatible so clients can always rescue-update servers.
+        let account: crate::AccountInfo = serde_json::from_str(
+            r#"{
+                "user": "alex",
+                "role": "admin",
+                "has_password": true,
+                "devices": [],
+                "owner": true,
+                "future_field": 42
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(account.user, "alex");
+        assert_eq!(account.role, crate::Role::Admin);
+        assert!(account.owner);
+
+        let update: crate::ServerUpdate = serde_json::from_str(
+            r#"{
+                "state": "available",
+                "current": "0.5.0",
+                "version": "0.5.2",
+                "notes": "Bug fixes",
+                "progress": 0.0,
+                "error": "",
+                "can_install": true,
+                "page": "",
+                "future_field": "ignored"
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(update.state, "available");
+        assert_eq!(update.current, "0.5.0");
+        assert!(update.can_install);
+
+        let found: crate::ServerFound = serde_json::from_str(
+            r#"{
+                "name": "reid",
+                "port": 47475,
+                "fingerprint": "AA BB",
+                "version": "0.5.0",
+                "future_field": []
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(found.name, "reid");
+        assert_eq!(found.version, "0.5.0");
+
+        let stats: crate::Stats = serde_json::from_str(
+            r#"{
+                "artists": 191,
+                "albums": 412,
+                "tracks": 5023,
+                "duration": {"secs": 12345, "nanos": 0},
+                "future_metric": 99
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(stats.artists, 191);
+        assert_eq!(stats.tracks, 5023);
     }
 }

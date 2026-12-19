@@ -2165,6 +2165,7 @@ export component LibraryPanel inherits FocusScope {
     callback manage-folders();
     /// Settings, on the Server tab.
     callback show-server();
+    callback show-server-update();
 
     /// Back and forward: how far down the list shown is scrolled, and scrolling it back there.
     property <bool> shown: App.view == "library";
@@ -3426,8 +3427,14 @@ export component LibraryPanel inherits FocusScope {
         }
         if root.server-lost: HorizontalLayout {
             alignment: center;
+            spacing: 8px;
             padding-top: 8px;
 
+            if Server.state == "version" && Server.admin && Server.update-state == "available": TextButton {
+                text: Server.update-can-install ? "Update Server…" : "Download…";
+                primary: true;
+                clicked => { root.show-server-update(); }
+            }
             TextButton {
                 text: "Server settings…";
                 clicked => { root.show-server(); }

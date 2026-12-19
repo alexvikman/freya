@@ -74,16 +74,24 @@ impl LibraryPanel {
     }
 
     /// Opens the library `connected` gave, or says why there is none.
-    pub(super) fn connected(&mut self, connected: Result<Connection, (&'static str, String)>) {
+    pub(super) fn connected(&mut self, connected: Result<Connection, ConnectFailure>) {
         self.connecting = None;
         let connection = match connected {
             Ok(connection) => connection,
-            Err((state, error)) => {
-                self.server_state = state;
-                self.server_error = error;
+            Err(failure) => {
+                self.server_state = failure.state;
+                self.server_error = failure.error;
+                if let Some(rescue) = failure.rescue {
+                    self.remote = Some(Arc::clone(&rescue.remote));
+                    self.rescue = Some(rescue);
+                } else if failure.state == "log-in" {
+                    self.remote = None;
+                    self.rescue = None;
+                }
                 return;
             }
         };
+        self.rescue = None;
         match &connection.settings {
             Ok(settings) => self.settings = settings.clone(),
             Err(e) => log::warn!("could not read the server's settings: {e}"),
@@ -104,6 +112,12 @@ impl LibraryPanel {
     /// What connecting to the server found for the app, once, when it was connected to.
     pub fn take_connected(&mut self) -> Option<Connected> {
         self.found.take()
+    }
+
+    /// An authenticated remote & account from a protocol-mismatched server, once, so admins can
+    /// still update the server in-app.
+    pub fn take_rescue(&mut self) -> Option<RescueConnection> {
+        self.rescue.take()
     }
 
     /// Where the server serves the file of the library's track at `path`, when it is to be
@@ -375,41 +389,67 @@ pub struct Connected {
     pub lastfm: freya_protocol::ApiResult<freya_protocol::LastFmStatus>,
 }
 
+/// An authenticated remote connection kept on protocol mismatch so admins can still trigger
+/// an in-app server update.
+pub struct RescueConnection {
+    pub remote: Arc<freya_protocol::Remote<freya_client::Http>>,
+    pub account: Option<freya_protocol::AccountInfo>,
+}
+
+/// Why connecting to a server failed, optionally retaining a rescue connection for in-app
+/// server updates when the server speaks an incompatible protocol version.
+pub(super) struct ConnectFailure {
+    pub(super) state: &'static str,
+    pub(super) error: String,
+    pub(super) rescue: Option<RescueConnection>,
+}
+
+impl ConnectFailure {
+    fn new(state: &'static str, error: impl Into<String>) -> Self {
+        Self {
+            state,
+            error: error.into(),
+            rescue: None,
+        }
+    }
+}
+
 /// Connects to the library `source` names, as this computer's device, `settings` the
 /// window's for a library in this process: what it gave, or the state to show and why not.
 pub(super) fn connect(
     source: LibrarySource,
     settings: ServerSettings,
-) -> Result<Connection, (&'static str, String)> {
+) -> Result<Connection, ConnectFailure> {
     #[cfg(not(test))]
     let _ = settings;
-    let no_folder = || {
-        (
-            "unreachable",
-            "There is no folder for Freya's files.".to_owned(),
-        )
-    };
-    let (api, server, remote): (Arc<dyn LibraryApi>, Arc<dyn Server>, _) = match source {
+    let no_folder = || ConnectFailure::new("unreachable", "There is no folder for Freya's files.");
+    let (api, server, remote, authenticated_account): (
+        Arc<dyn LibraryApi>,
+        Arc<dyn Server>,
+        _,
+        Option<freya_protocol::AccountInfo>,
+    ) = match source {
         LibrarySource::Remote { pin, .. } => {
             let store = crate::settings::token_store().ok_or_else(no_folder)?;
             let remote = freya_client::connect_pinned(pin, store, crate::settings::cache_dir());
-            match remote.0.account() {
-                Ok(Some(_)) => {}
+            let account = match remote.0.account() {
+                Ok(Some(account)) => Some(account),
                 Ok(None) => {
-                    return Err((
+                    return Err(ConnectFailure::new(
                         "log-in",
-                        "The server no longer takes this computer: log in again.".into(),
+                        "The server no longer takes this computer: log in again.",
                     ));
                 }
                 Err(e) => {
                     log::warn!("could not reach the server: {e}");
-                    return Err(("unreachable", e.to_string()));
+                    return Err(ConnectFailure::new("unreachable", e.to_string()));
                 }
-            }
+            };
             (
                 Arc::clone(&remote) as _,
                 Arc::clone(&remote) as _,
                 Some(remote),
+                account,
             )
         }
         #[cfg(test)]
@@ -429,19 +469,30 @@ pub(super) fn connect(
             };
             let service = Service::start(database, pictures, config).map_err(|e| {
                 log::warn!("{e}");
-                ("unreachable", e)
+                ConnectFailure::new("unreachable", e)
             })?;
             let service = Arc::new(service);
-            (service.api(), service as _, None)
+            (service.api(), service as _, None, None)
         }
     };
-    // For now only a server of Freya's own version: the API still changes between versions.
+    // Check wire protocol compatibility (different app versions on the same protocol are fine).
+    // On mismatch, keep the authenticated remote & account so admins can still update the server
+    // directly from Settings → Server.
     if let Some(remote) = &remote {
-        let version = remote
+        let server_version = remote
             .0
-            .version()
-            .map_err(|e| ("unreachable", e.to_string()))?;
-        freya_client::same_version(&version).map_err(|e| ("version", e))?;
+            .server_version()
+            .map_err(|e| ConnectFailure::new("unreachable", e.to_string()))?;
+        if let Err(mismatch) = freya_client::check_protocol(&server_version) {
+            return Err(ConnectFailure {
+                state: "version",
+                error: mismatch.message,
+                rescue: Some(RescueConnection {
+                    remote: Arc::clone(remote),
+                    account: authenticated_account,
+                }),
+            });
+        }
     }
     let audio = remote.as_ref().map(|remote| {
         let (audio, agent) = remote.0.audio();
@@ -449,7 +500,7 @@ pub(super) fn connect(
     });
     let found = Connected {
         server: Arc::clone(&server),
-        account: remote.as_ref().and_then(|r| r.0.account().ok().flatten()),
+        account: authenticated_account,
         info: remote.as_ref().and_then(|r| r.0.info().ok()),
         playlists: server.playlists(),
         stations: server.stations(),
