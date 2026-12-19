@@ -1424,6 +1424,8 @@ export global Server {
     in property <float> update-progress;
     in property <string> update-error;
     in property <bool> update-can-install;
+    /// Which release channel the server updates from: `"stable"` or `"nightly"`.
+    in property <string> update-channel: "stable";
 
     /// The account this device is connected to: its user, whether they set a password (only then
     /// can they log in on other devices), and the devices connected to it.
@@ -1519,6 +1521,7 @@ export global Server {
     /// Have the server look for an update now, or install the one available, for an admin.
     callback check-update();
     callback install-update();
+    callback set-update-channel(string);
 
     /// While choosing a music folder among the server's, as the server sees them, wherever it
     /// runs: the folder shown (the home folder at first), the folders in it, the places to
@@ -1600,6 +1603,8 @@ export global Updates {
     in property <bool> can-install;
     /// Whether Freya looks for updates on its own; kept between runs.
     in property <bool> check-automatically: true;
+    /// Which release channel Freya updates from: `"stable"` (default) or `"nightly"`.
+    in property <string> channel: "stable";
 
     /// Look for an update now; the answer shows in `state` either way, and a skipped version
     /// is offered again.
@@ -1611,6 +1616,7 @@ export global Updates {
     /// Never offer this version again; a later one is offered.
     callback skip();
     callback set-check-automatically(bool);
+    callback set-channel(string);
 }
 
 /// Credits for Freya and Slint. Freya shows this in its own About window, so every skin

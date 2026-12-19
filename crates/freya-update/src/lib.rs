@@ -18,6 +18,40 @@ pub use release::{REPOSITORY, Release, plain_notes};
 /// How often a program looks for an update on its own, when its user lets it.
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// Which release channel updates are fetched from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UpdateChannel {
+    /// Tested tagged releases (`vX.Y.Z`), signed by the release key.
+    #[default]
+    Stable,
+    /// Rolling nightly builds from `main` (and newer stable releases), signed by the nightly key.
+    Nightly,
+}
+
+impl UpdateChannel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Nightly => "nightly",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Self {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "nightly" => Self::Nightly,
+            _ => Self::Stable,
+        }
+    }
+}
+
+/// The commit SHA baked into nightly builds via `FREYA_NIGHTLY_COMMIT`; `None` for stable and
+/// local builds.
+pub fn nightly_commit() -> Option<&'static str> {
+    option_env!("FREYA_NIGHTLY_COMMIT")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
 /// What is updated: the release files and app bundle of each are named after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Product {
@@ -73,7 +107,10 @@ pub struct Updater {
     product: Product,
     state: State,
     current: &'static str,
+    current_nightly_commit: Option<&'static str>,
+    channel: UpdateChannel,
     keys: &'static [&'static str],
+    nightly_keys: &'static [&'static str],
     feed: String,
     target: Option<Target>,
     news: Option<Receiver<News>>,
@@ -89,8 +126,10 @@ impl Updater {
         Self::with(
             product,
             current,
+            nightly_commit(),
             release::feed_url(),
             signing::RELEASE_KEYS,
+            signing::NIGHTLY_KEYS,
             target,
         )
     }
@@ -98,15 +137,20 @@ impl Updater {
     fn with(
         product: Product,
         current: &'static str,
+        current_nightly_commit: Option<&'static str>,
         feed: String,
         keys: &'static [&'static str],
+        nightly_keys: &'static [&'static str],
         target: Option<Target>,
     ) -> Self {
         Self {
             product,
             state: State::Idle,
             current,
+            current_nightly_commit,
+            channel: UpdateChannel::Stable,
             keys,
+            nightly_keys,
             feed,
             target,
             news: None,
@@ -117,17 +161,42 @@ impl Updater {
         &self.state
     }
 
-    /// The running program's version.
+    /// The running program's version label: `"0.5.2"` for stable builds, or `"nightly-<sha>"`
+    /// for nightly builds.
+    pub fn current_display(&self) -> String {
+        match self.current_nightly_commit.and_then(release::short_sha) {
+            Some(short) => format!("nightly-{short}"),
+            None => self.current.to_owned(),
+        }
+    }
+
+    /// The running program's Cargo version.
     pub fn current(&self) -> &'static str {
         self.current
+    }
+
+    pub fn channel(&self) -> UpdateChannel {
+        self.channel
+    }
+
+    /// Switches between [`UpdateChannel::Stable`] and [`UpdateChannel::Nightly`]. Resets any
+    /// non-in-progress update offer so the next check evaluates the new channel cleanly.
+    pub fn set_channel(&mut self, channel: UpdateChannel) {
+        if self.channel == channel {
+            return;
+        }
+        self.channel = channel;
+        if !self.busy() {
+            self.state = State::Idle;
+        }
     }
 
     fn busy(&self) -> bool {
         self.news.is_some()
     }
 
-    /// Looks for a newer release. `asked` when the user asked: then the answer is shown even
-    /// when there is nothing new, and a skipped version is offered again.
+    /// Looks for a newer release on the selected channel. `asked` when the user asked: then the
+    /// answer is shown even when there is nothing new, and a skipped version is offered again.
     pub fn check(&mut self, asked: bool, skipped: Option<&str>) {
         if self.busy() {
             return;
@@ -136,6 +205,8 @@ impl Updater {
         let (send, news) = channel();
         let feed = self.feed.clone();
         let current = self.current;
+        let current_nightly = self.current_nightly_commit;
+        let channel = self.channel;
         let skipped = if asked {
             None
         } else {
@@ -144,10 +215,10 @@ impl Updater {
         let spawned = std::thread::Builder::new()
             .name("freya-update".into())
             .spawn(move || {
-                let found = release::latest(&release::agent(), &feed).map(|latest| {
+                let found = release::latest_for(&release::agent(), &feed, channel).map(|latest| {
                     latest.filter(|r| {
-                        release::is_newer(r.version(), current)
-                            && skipped.as_deref() != Some(r.version())
+                        r.is_update_for(current, current_nightly, channel)
+                            && skipped.as_deref() != Some(r.display_version().as_str())
                     })
                 });
                 let _ = send.send(News::Checked(found));
@@ -161,17 +232,33 @@ impl Updater {
     /// Whether the program can install the update itself; otherwise `install` gives the
     /// release's page to open.
     pub fn can_install(&self) -> bool {
-        self.target.is_some() && !self.keys.is_empty()
+        let keys = match self.state {
+            State::Available(ref r) | State::Downloading { release: ref r, .. }
+                if r.is_nightly() =>
+            {
+                self.nightly_keys
+            }
+            _ => match self.channel {
+                UpdateChannel::Nightly => self.nightly_keys,
+                UpdateChannel::Stable => self.keys,
+            },
+        };
+        self.target.is_some() && !keys.is_empty()
     }
 
-    /// Installs the available update. Where the program cannot install itself, as from a
-    /// Windows installer or a `.deb`, the release's page to open instead.
+    /// Installs the available update. Where the program cannot install itself, as from a `.deb`,
+    /// the release's page to open instead.
     pub fn install(&mut self) -> Option<String> {
         let State::Available(release) = &self.state else {
             return None;
         };
         let release = release.clone();
-        let Some(target) = self.target.clone().filter(|_| !self.keys.is_empty()) else {
+        let required_keys = if release.is_nightly() {
+            self.nightly_keys
+        } else {
+            self.keys
+        };
+        let Some(target) = self.target.clone().filter(|_| !required_keys.is_empty()) else {
             return Some(release.html_url.clone());
         };
         if self.busy() {
@@ -183,16 +270,18 @@ impl Updater {
         };
         let (send, news) = channel();
         let keys = self.keys;
+        let nightly_keys = self.nightly_keys;
         let spawned = std::thread::Builder::new()
             .name("freya-update".into())
             .spawn(move || {
-                let file = target.asset(release.version());
+                let file = target.asset(release.asset_version());
                 let progress = send.clone();
                 let result = release::download_verified(
                     &release::agent(),
                     &release,
                     &file,
                     keys,
+                    nightly_keys,
                     move |done, size| {
                         if let Some(size) = size.filter(|&s| s > 0) {
                             let _ = progress.send(News::Progress(done as f32 / size as f32));
@@ -227,7 +316,11 @@ impl Updater {
             let asked = matches!(self.state, State::Checking { asked: true });
             match item {
                 News::Checked(Ok(Some(release))) => {
-                    log::info!("{} {} is available", self.product.name(), release.version());
+                    log::info!(
+                        "{} {} is available",
+                        self.product.name(),
+                        release.display_version()
+                    );
                     self.state = State::Available(release);
                 }
                 News::Checked(Ok(None)) => {

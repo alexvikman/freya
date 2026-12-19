@@ -90,6 +90,8 @@ pub trait Updating: Send + Sync {
     /// Installs the available one, and restarts into it; where the server cannot install
     /// itself, nothing, and `status().page` is where to get it.
     fn install(&self);
+    /// Switches the server's update channel (`stable` or `nightly`) and checks for updates.
+    fn set_channel(&self, _channel: freya_protocol::UpdateChannel) {}
 }
 
 /// Answers requests to the API as `served` says.
@@ -393,6 +395,22 @@ fn answer(served: &Served, answers: &Answers, request: Request) -> Response {
                     updates.install();
                 }
                 Response::json(200, &serde_json::Value::Null)
+            }
+            None => Response::error(404, "this server is not updated from here"),
+        },
+        ("POST", "/server/update/channel") => match &served.updates {
+            Some(updates) => {
+                #[derive(serde::Deserialize)]
+                struct Asked {
+                    channel: freya_protocol::UpdateChannel,
+                }
+                match serde_json::from_slice::<Asked>(&request.body) {
+                    Ok(asked) => {
+                        updates.set_channel(asked.channel);
+                        Response::json(200, &serde_json::Value::Null)
+                    }
+                    Err(e) => Response::error(400, e),
+                }
             }
             None => Response::error(404, "this server is not updated from here"),
         },

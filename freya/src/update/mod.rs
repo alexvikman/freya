@@ -3,17 +3,21 @@
 
 use slint_interpreter::Value;
 
-pub use freya_update::{Release, State, due};
+pub use freya_update::{Release, State, UpdateChannel, due};
 
 /// Freya's own updater: it finds Freya's releases, and installs them when the user says so.
 pub struct Updater(freya_update::Updater);
 
 impl Updater {
-    pub fn new() -> Self {
-        Self(freya_update::Updater::new(
-            freya_update::Product::Freya,
-            env!("CARGO_PKG_VERSION"),
-        ))
+    pub fn new(channel: UpdateChannel) -> Self {
+        let mut inner =
+            freya_update::Updater::new(freya_update::Product::Freya, env!("CARGO_PKG_VERSION"));
+        inner.set_channel(channel);
+        Self(inner)
+    }
+
+    pub fn set_channel(&mut self, channel: UpdateChannel) {
+        self.0.set_channel(channel);
     }
 
     pub fn state(&self) -> &State {
@@ -57,10 +61,12 @@ impl Updater {
             State::Installed(release) => ("installed", Some(release), 1.0, ""),
             State::Failed(error) => ("failed", None, 0.0, error.as_str()),
         };
+        let current = self.0.current_display();
+        let version = release.map(Release::display_version).unwrap_or_default();
         vec![
             ("state", text(state)),
-            ("current-version", text(self.0.current())),
-            ("version", text(release.map_or("", Release::version))),
+            ("current-version", text(&current)),
+            ("version", text(&version)),
             (
                 "notes",
                 text(
@@ -73,6 +79,7 @@ impl Updater {
             ("progress", Value::Number(f64::from(progress))),
             ("error", text(error)),
             ("can-install", Value::Bool(self.0.can_install())),
+            ("channel", text(self.0.channel().as_str())),
         ]
     }
 }

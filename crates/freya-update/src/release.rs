@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
-use super::signing;
+use super::{UpdateChannel, signing};
 
 /// Where Freya is released.
 pub const REPOSITORY: &str = "alexvikman/freya";
@@ -23,6 +23,12 @@ const MAX_PACKAGE: u64 = 512 << 20;
 #[derive(Clone, Debug, Deserialize)]
 pub struct Release {
     pub tag_name: String,
+    /// Commit SHA the release targets, used to identify rolling nightly builds.
+    #[serde(default)]
+    pub target_commitish: String,
+    /// ISO-8601 publication timestamp from GitHub Releases.
+    #[serde(default)]
+    pub published_at: String,
     /// The release notes, in Markdown.
     #[serde(default)]
     pub body: Option<String>,
@@ -43,9 +49,80 @@ pub struct Asset {
 }
 
 impl Release {
+    /// Whether this release is the rolling `nightly` pre-release.
+    pub fn is_nightly(&self) -> bool {
+        self.tag_name == "nightly"
+    }
+
+    /// The first 7 lowercase hex characters of `target_commitish` for a nightly release.
+    pub fn nightly_short_sha(&self) -> Option<String> {
+        let sha = self.target_commitish.trim();
+        (sha.len() >= 7 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| sha[..7].to_ascii_lowercase())
+    }
+
+    /// `0.2.0` for the tag `v0.2.0`, or `"nightly"` for the nightly tag (used for asset naming).
+    pub fn asset_version(&self) -> &str {
+        if self.is_nightly() {
+            "nightly"
+        } else {
+            version(&self.tag_name).unwrap_or(&self.tag_name)
+        }
+    }
+
+    /// Human-readable version label shown in UI and compared after restart:
+    /// `"0.5.2"` for stable releases, `"nightly-5f46275"` for nightly builds.
+    pub fn display_version(&self) -> String {
+        if self.is_nightly() {
+            match self.nightly_short_sha() {
+                Some(short) => format!("nightly-{short}"),
+                None => "nightly".to_owned(),
+            }
+        } else {
+            self.asset_version().to_owned()
+        }
+    }
+
     /// `0.2.0` for the tag `v0.2.0`.
     pub fn version(&self) -> &str {
         version(&self.tag_name).unwrap_or(&self.tag_name)
+    }
+
+    /// Whether this release should be offered to a build running `current_semver` (and
+    /// `current_nightly_commit`, if built as a nightly) on `channel`.
+    pub fn is_update_for(
+        &self,
+        current_semver: &str,
+        current_nightly_commit: Option<&str>,
+        channel: UpdateChannel,
+    ) -> bool {
+        let running_short = current_nightly_commit.and_then(short_sha);
+        match channel {
+            UpdateChannel::Stable => {
+                if self.is_nightly() {
+                    return false;
+                }
+                // Switching from a nightly build back to Stable offers the latest stable release.
+                if running_short.is_some() {
+                    return true;
+                }
+                is_newer(self.version(), current_semver)
+            }
+            UpdateChannel::Nightly => {
+                if self.is_nightly() {
+                    match (self.nightly_short_sha(), running_short) {
+                        (Some(avail), Some(running)) => avail != running,
+                        (Some(_), None) => true,
+                        // Without a commit SHA on the release we can still offer nightly to stable
+                        // installs, but avoid looping once already on a nightly build.
+                        (None, None) => true,
+                        (None, Some(_)) => false,
+                    }
+                } else {
+                    is_newer(self.version(), current_semver)
+                }
+            }
+        }
     }
 
     fn asset(&self, name: &str) -> Result<&Asset> {
@@ -54,6 +131,13 @@ impl Release {
             .find(|asset| asset.name == name)
             .with_context(|| format!("the release has no {name}"))
     }
+}
+
+/// First 7 lowercase hex characters of a commit SHA, if valid.
+pub fn short_sha(sha: &str) -> Option<String> {
+    let sha = sha.trim();
+    (sha.len() >= 7 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| sha[..7].to_ascii_lowercase())
 }
 
 /// The version of a release tag: `0.2.0` for `v0.2.0`. Other tags are not Freya releases.
@@ -94,28 +178,60 @@ pub fn agent() -> ureq::Agent {
         .into()
 }
 
-/// The newest published release, leaving out drafts, pre-releases and tags that are not
-/// versions.
-pub fn latest(agent: &ureq::Agent, feed: &str) -> Result<Option<Release>> {
+/// The newest published release for `channel`, leaving out drafts.
+///
+/// On [`UpdateChannel::Stable`], only non-prerelease `vX.Y.Z` releases are considered.
+/// On [`UpdateChannel::Nightly`], the rolling `nightly` pre-release is selected unless a newer
+/// stable release was published more recently.
+pub fn latest_for(
+    agent: &ureq::Agent,
+    feed: &str,
+    channel: UpdateChannel,
+) -> Result<Option<Release>> {
     let text = get(agent, feed, MAX_FEED, |_, _| {})?;
     let releases: Vec<Release> =
         serde_json::from_slice(&text).context("the list of releases is not as expected")?;
-    Ok(releases
-        .into_iter()
+    let stable = releases
+        .iter()
         .filter(|r| !r.draft && !r.prerelease && version(&r.tag_name).is_some())
-        .max_by_key(|r| version_key(r.version())))
+        .max_by_key(|r| version_key(r.version()))
+        .cloned();
+    if channel == UpdateChannel::Stable {
+        return Ok(stable);
+    }
+    let nightly = releases.into_iter().find(|r| !r.draft && r.is_nightly());
+    Ok(match (nightly, stable) {
+        (Some(n), Some(s)) => {
+            if !s.published_at.is_empty()
+                && !n.published_at.is_empty()
+                && s.published_at > n.published_at
+            {
+                Some(s)
+            } else {
+                Some(n)
+            }
+        }
+        (Some(n), None) => Some(n),
+        (None, stable) => stable,
+    })
 }
 
 /// Downloads `file` of `release`, after checking the signature of the release's `SHA256SUMS`
-/// against `keys`, and then the file against its line there. `progress` is told the bytes
-/// downloaded and, when known, the size.
+/// against the appropriate signing keys and namespace, and then the file against its line there.
+/// `progress` is told the bytes downloaded and, when known, the size.
 pub fn download_verified(
     agent: &ureq::Agent,
     release: &Release,
     file: &str,
-    keys: &[&str],
+    release_keys: &[&str],
+    nightly_keys: &[&str],
     progress: impl FnMut(u64, Option<u64>),
 ) -> Result<Vec<u8>> {
+    let (keys, namespace, label) = if release.is_nightly() {
+        (nightly_keys, signing::NIGHTLY_NAMESPACE, "nightly")
+    } else {
+        (release_keys, signing::NAMESPACE, "release")
+    };
     let sums = get(
         agent,
         &release.asset("SHA256SUMS")?.browser_download_url,
@@ -129,8 +245,8 @@ pub fn download_verified(
         |_, _| {},
     )?;
     let signature = String::from_utf8(signature).context("the signature is not text")?;
-    signing::verify(&sums, &signature, signing::NAMESPACE, keys)
-        .context("SHA256SUMS is not signed by Freya's release key")?;
+    signing::verify(&sums, &signature, namespace, keys)
+        .with_context(|| format!("SHA256SUMS is not signed by Freya's {label} key"))?;
     let sums = String::from_utf8(sums).context("SHA256SUMS is not text")?;
     let expected =
         checksum_for(&sums, file).with_context(|| format!("SHA256SUMS lists no {file}"))?;

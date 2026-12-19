@@ -99,6 +99,32 @@ pub struct BackupStatus {
     pub error: String,
 }
 
+/// Which release channel updates are fetched from: stable tagged releases (`vX.Y.Z`) or rolling
+/// nightly builds from `main`.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateChannel {
+    #[default]
+    Stable,
+    Nightly,
+}
+
+impl UpdateChannel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Nightly => "nightly",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Self {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "nightly" => Self::Nightly,
+            _ => Self::Stable,
+        }
+    }
+}
+
 /// How the server keeps the library, as the user set it.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(default)]
@@ -136,6 +162,8 @@ pub struct ServerSettings {
     /// Whether the server starts when its user logs in to its computer, so the library is
     /// there without anyone starting it.
     pub start_at_login: bool,
+    /// Which release channel the server updates from (`stable` or `nightly`).
+    pub update_channel: UpdateChannel,
 }
 
 impl Default for ServerSettings {
@@ -154,6 +182,7 @@ impl Default for ServerSettings {
             network: true,
             name: String::new(),
             start_at_login: true,
+            update_channel: UpdateChannel::Stable,
         }
     }
 }
@@ -178,6 +207,8 @@ pub struct ServerUpdate {
     /// Windows installer or a `.deb`.
     pub can_install: bool,
     pub page: String,
+    /// Which release channel the server is subscribed to (`stable` or `nightly`).
+    pub channel: UpdateChannel,
 }
 
 /// Where a server takes clients on other computers, over TLS, and answers those looking for

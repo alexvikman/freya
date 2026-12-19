@@ -86,11 +86,11 @@ impl Key {
         }
     }
 
-    /// An armored SSH signature over `message`, as `ssh-keygen -Y sign -n freya-release` makes.
-    fn sign(&self, message: &[u8]) -> String {
+    /// An armored SSH signature over `message` in `namespace`.
+    fn sign_in(&self, message: &[u8], namespace: &str) -> String {
         let hash = ring::digest::digest(&ring::digest::SHA512, message);
         let mut signed = b"SSHSIG".to_vec();
-        for part in [signing::NAMESPACE.as_bytes(), b"", b"sha512", hash.as_ref()] {
+        for part in [namespace.as_bytes(), b"", b"sha512", hash.as_ref()] {
             string(&mut signed, part);
         }
         let mut signature = Vec::new();
@@ -101,7 +101,7 @@ impl Key {
         let public = public_blob(&self.pair);
         for part in [
             &public[..],
-            signing::NAMESPACE.as_bytes(),
+            namespace.as_bytes(),
             b"",
             b"sha512",
             &signature,
@@ -112,6 +112,11 @@ impl Key {
             "-----BEGIN SSH SIGNATURE-----\n{}\n-----END SSH SIGNATURE-----\n",
             STANDARD.encode(blob)
         )
+    }
+
+    /// An armored SSH signature over `message`, as `ssh-keygen -Y sign -n freya-release` makes.
+    fn sign(&self, message: &[u8]) -> String {
+        self.sign_in(message, signing::NAMESPACE)
     }
 }
 
@@ -189,7 +194,9 @@ fn test_updater(feed: String, key: &Key, image: &Path) -> Updater {
     Updater::with(
         Product::Freya,
         env!("CARGO_PKG_VERSION"),
+        None,
         feed,
+        keys,
         keys,
         Some(image_target(image)),
     )
@@ -261,6 +268,118 @@ fn refuses_a_changed_package_or_another_key() {
         "{error}"
     );
     assert_eq!(std::fs::read(&image).unwrap(), b"old Freya");
+}
+
+#[test]
+fn nightly_channel_verifies_with_nightly_key_and_tracks_commit_sha() {
+    let release_key = Key::new();
+    let nightly_key = Key::new();
+    let file = image_target(Path::new("/x/Freya.AppImage")).asset("nightly");
+    let pkg = b"nightly Freya";
+    let sums = format!("{}  {file}\n", sha256_hex(pkg));
+    let sig = nightly_key.sign_in(sums.as_bytes(), signing::NIGHTLY_NAMESPACE);
+
+    let stable_file = image_target(Path::new("/x/Freya.AppImage")).asset("0.5.2");
+    let stable_pkg = b"stable Freya";
+    let stable_sums = format!("{}  {stable_file}\n", sha256_hex(stable_pkg));
+    let stable_sig = release_key.sign(stable_sums.as_bytes());
+
+    let server = Server::new();
+    let asset = |prefix: &str, name: &str| {
+        serde_json::json!({
+            "name": name,
+            "browser_download_url": server.url(&format!("/{prefix}/{name}")),
+        })
+    };
+    let releases = serde_json::json!([
+        {
+            "tag_name": "nightly",
+            "target_commitish": "abcdef1234567890abcdef1234567890abcdef12",
+            "published_at": "2026-12-20T00:00:00Z",
+            "prerelease": true,
+            "html_url": "https://example.com/nightly",
+            "assets": [asset("n", &file), asset("n", "SHA256SUMS"), asset("n", "SHA256SUMS.sig")]
+        },
+        {
+            "tag_name": "v0.5.2",
+            "published_at": "2026-12-19T00:00:00Z",
+            "html_url": "https://example.com/v0.5.2",
+            "assets": [asset("s", &stable_file), asset("s", "SHA256SUMS"), asset("s", "SHA256SUMS.sig")]
+        }
+    ]);
+    let feed = server.url("/releases");
+    server.serve(vec![
+        ("/releases".to_owned(), releases.to_string().into_bytes()),
+        (format!("/n/{file}"), pkg.to_vec()),
+        ("/n/SHA256SUMS".to_owned(), sums.into_bytes()),
+        ("/n/SHA256SUMS.sig".to_owned(), sig.into_bytes()),
+        (format!("/s/{stable_file}"), stable_pkg.to_vec()),
+        ("/s/SHA256SUMS".to_owned(), stable_sums.into_bytes()),
+        ("/s/SHA256SUMS.sig".to_owned(), stable_sig.into_bytes()),
+    ]);
+
+    let rel_keys: &'static [&'static str] = Box::leak(vec![release_key.line].into_boxed_slice());
+    let night_keys: &'static [&'static str] = Box::leak(vec![nightly_key.line].into_boxed_slice());
+
+    // 1. On Stable 0.5.2, nightly is ignored; switching to Nightly offers & installs nightly-abcdef1.
+    let image = temp_image("nightly-good");
+    let mut updater = Updater::with(
+        Product::Freya,
+        "0.5.2",
+        None,
+        feed.clone(),
+        rel_keys,
+        night_keys,
+        Some(image_target(&image)),
+    );
+    updater.check(true, None);
+    wait(&mut updater);
+    assert!(matches!(updater.state(), State::UpToDate));
+
+    updater.set_channel(UpdateChannel::Nightly);
+    updater.check(true, None);
+    wait(&mut updater);
+    let State::Available(release) = updater.state() else {
+        panic!("nightly should be offered, not {:?}", updater.state());
+    };
+    assert_eq!(release.display_version(), "nightly-abcdef1");
+    assert_eq!(release.asset_version(), "nightly");
+    updater.install();
+    wait(&mut updater);
+    assert!(matches!(updater.state(), State::Installed(_)));
+    assert_eq!(std::fs::read(&image).unwrap(), pkg);
+
+    // 2. Once running nightly-abcdef1, checking Nightly reports UpToDate (no infinite loop).
+    let mut on_nightly = Updater::with(
+        Product::Freya,
+        "0.5.2",
+        Some("abcdef1234567890"),
+        feed.clone(),
+        rel_keys,
+        night_keys,
+        Some(image_target(&image)),
+    );
+    assert_eq!(on_nightly.current_display(), "nightly-abcdef1");
+    on_nightly.set_channel(UpdateChannel::Nightly);
+    on_nightly.check(true, None);
+    wait(&mut on_nightly);
+    assert!(matches!(on_nightly.state(), State::UpToDate));
+
+    // 3. Switching back from Nightly to Stable offers 0.5.2 so the user can return to Stable.
+    on_nightly.set_channel(UpdateChannel::Stable);
+    on_nightly.check(true, None);
+    wait(&mut on_nightly);
+    let State::Available(release) = on_nightly.state() else {
+        panic!(
+            "stable 0.5.2 should be offered when leaving nightly, not {:?}",
+            on_nightly.state()
+        );
+    };
+    assert_eq!(release.display_version(), "0.5.2");
+    on_nightly.install();
+    wait(&mut on_nightly);
+    assert!(matches!(on_nightly.state(), State::Installed(_)));
+    assert_eq!(std::fs::read(&image).unwrap(), stable_pkg);
 }
 
 #[test]

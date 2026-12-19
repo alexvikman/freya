@@ -624,7 +624,7 @@ pub const MIN_SERVER_PROTOCOL: u32 = 1;
 pub const MIN_CLIENT_PROTOCOL: u32 = 1;
 
 /// Capabilities advertised by Freya Server on `GET /api/v1/version`.
-pub const SERVER_CAPABILITIES: &[&str] = &["server-update"];
+pub const SERVER_CAPABILITIES: &[&str] = &["server-update", "update-channels"];
 
 /// What `GET /api/v1/version` answers.
 ///

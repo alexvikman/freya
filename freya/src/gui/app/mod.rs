@@ -480,6 +480,7 @@ impl App {
                 .and_then(|s| s.pin())
                 .map(|pin| pin.certificate),
         );
+        let update_channel = update::UpdateChannel::from_name(&settings.update_channel);
         let mut app = Self {
             player,
             muted: None,
@@ -537,7 +538,7 @@ impl App {
             about: None,
             picker: None,
             picker_skins: Vec::new(),
-            updater: Updater::new(),
+            updater: Updater::new(update_channel),
             started: Instant::now(),
             lastfm,
             server,

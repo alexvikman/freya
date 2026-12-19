@@ -595,6 +595,7 @@ impl ServerPanel {
                             .as_ref()
                             .map(|u| u.notes.clone())
                             .unwrap_or_default();
+                        let channel = self.update.as_ref().map(|u| u.channel).unwrap_or_default();
                         self.update = Some(freya_protocol::ServerUpdate {
                             state: "restarting".into(),
                             current,
@@ -604,6 +605,7 @@ impl ServerPanel {
                             error: String::new(),
                             can_install: true,
                             page: String::new(),
+                            channel,
                         });
                         return;
                     }
@@ -613,6 +615,7 @@ impl ServerPanel {
                         .as_ref()
                         .map(|u| u.current.clone())
                         .unwrap_or_default();
+                    let channel = self.update.as_ref().map(|u| u.channel).unwrap_or_default();
                     self.update = Some(freya_protocol::ServerUpdate {
                         state: "failed".into(),
                         current,
@@ -623,6 +626,7 @@ impl ServerPanel {
                             .into(),
                         can_install: true,
                         page: String::new(),
+                        channel,
                     });
                     return;
                 }
@@ -672,6 +676,32 @@ impl ServerPanel {
         self.update_read = None;
         self.spawn(move || {
             let asked = remote.0.check_server_update();
+            Done::Update(
+                asked
+                    .and_then(|()| remote.0.server_update())
+                    .map_err(|e| e.to_string()),
+            )
+        });
+    }
+
+    pub fn set_update_channel(
+        &mut self,
+        remote: Option<Arc<Remote<Http>>>,
+        channel: freya_protocol::UpdateChannel,
+    ) {
+        let Some(remote) = remote else {
+            return;
+        };
+        self.updating_to = None;
+        self.restarting_to = None;
+        if let Some(update) = &mut self.update {
+            update.channel = channel;
+            update.state = "checking".into();
+            update.error.clear();
+        }
+        self.update_read = None;
+        self.spawn(move || {
+            let asked = remote.0.set_server_update_channel(channel);
             Done::Update(
                 asked
                     .and_then(|()| remote.0.server_update())
@@ -1290,6 +1320,14 @@ impl ServerPanel {
                 Value::Bool(self.update.as_ref().is_some_and(|u| u.can_install)),
             ),
             (
+                "update-channel",
+                string(
+                    self.update
+                        .as_ref()
+                        .map_or("stable", |u| u.channel.as_str()),
+                ),
+            ),
+            (
                 "invite-code",
                 string(
                     invite
@@ -1508,6 +1546,7 @@ mod initial_tests {
             error: String::new(),
             can_install: true,
             page: String::new(),
+            channel: freya_protocol::UpdateChannel::Stable,
         };
 
         panel.apply_update_result(Ok(make("available", "0.4.3", "0.4.4")));
@@ -1550,6 +1589,7 @@ mod initial_tests {
             error: String::new(),
             can_install: true,
             page: String::new(),
+            channel: freya_protocol::UpdateChannel::Stable,
         };
 
         // Update is downloading when the server finishes and restarts before the next poll.

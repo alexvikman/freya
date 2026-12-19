@@ -585,6 +585,30 @@ export component SettingsView inherits Rectangle {
                 }
                 SettingsRow {
                     divided: true;
+                    label: "Update channel";
+                    detail: Updates.channel == "nightly"
+                        ? "Receives automatic nightly builds from every commit on main."
+                        : "Stable releases are tested and recommended.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        SegmentedTrack {
+                            SegmentButton {
+                                text: "Stable";
+                                selected: Updates.channel != "nightly";
+                                clicked => { Updates.set-channel("stable"); }
+                            }
+                            SegmentButton {
+                                text: "Nightly";
+                                selected: Updates.channel == "nightly";
+                                clicked => { Updates.set-channel("nightly"); }
+                            }
+                        }
+                    }
+                }
+                SettingsRow {
+                    divided: true;
                     label: "Check for updates automatically";
                     detail: "Checks daily and installs only when you confirm.";
 
@@ -920,6 +944,30 @@ export component SettingsView inherits Rectangle {
                             width: parent.width * (Server.update-state == "downloading" ? max(0.04, min(1, Server.update-progress)) : 1);
                             border-radius: 2px;
                             background: Theme.accent;
+                        }
+                    }
+                }
+                SettingsRow {
+                    divided: true;
+                    label: "Update channel";
+                    detail: Server.update-channel == "nightly"
+                        ? "Receives automatic nightly builds from every commit on main."
+                        : "Stable releases are tested and recommended.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        SegmentedTrack {
+                            SegmentButton {
+                                text: "Stable";
+                                selected: Server.update-channel != "nightly";
+                                clicked => { Server.set-update-channel("stable"); }
+                            }
+                            SegmentButton {
+                                text: "Nightly";
+                                selected: Server.update-channel == "nightly";
+                                clicked => { Server.set-update-channel("nightly"); }
+                            }
                         }
                     }
                 }

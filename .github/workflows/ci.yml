@@ -169,6 +169,7 @@ jobs:
           cargo install cargo-packager --locked --version "$CARGO_PACKAGER_VERSION"
       - name: Build and package macOS nightly bundles
         env:
+          FREYA_NIGHTLY_COMMIT: ${{ github.sha }}
           FREYA_LASTFM_API_KEY: ${{ secrets.FREYA_LASTFM_API_KEY }}
           FREYA_LASTFM_SECRET: ${{ secrets.FREYA_LASTFM_SECRET }}
         run: |
@@ -225,6 +226,7 @@ jobs:
           cargo install cargo-packager --locked --version "$CARGO_PACKAGER_VERSION"
       - name: Build and package Windows nightly bundles
         env:
+          FREYA_NIGHTLY_COMMIT: ${{ github.sha }}
           FREYA_LASTFM_API_KEY: ${{ secrets.FREYA_LASTFM_API_KEY }}
           FREYA_LASTFM_SECRET: ${{ secrets.FREYA_LASTFM_SECRET }}
         run: |
@@ -247,6 +249,8 @@ jobs:
     name: Publish nightly release
     needs: [nightly-macos, nightly-windows]
     runs-on: ubuntu-24.04
+    # Holds the dedicated nightly signing key (scoped strictly to main, separate from stable).
+    environment: nightly
     permissions:
       contents: write
       id-token: write
@@ -255,6 +259,9 @@ jobs:
       group: nightly-publish
       cancel-in-progress: false
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
@@ -262,12 +269,31 @@ jobs:
       - name: Generate SHA-256 checksums
         working-directory: artifacts
         run: |
-          sha256sum -- * > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+      - name: Sign nightly checksums
+        env:
+          SIGNING_KEY: ${{ secrets.FREYA_NIGHTLY_SIGNING_KEY }}
+        run: |
+          umask 077
+          key="$RUNNER_TEMP/nightly-key"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$SIGNING_KEY" > "$key"
+          rm -f artifacts/SHA256SUMS.sig
+          ssh-keygen -Y sign -f "$key" -n freya-nightly artifacts/SHA256SUMS
+      - name: Verify nightly signature against keys built into Freya
+        run: |
+          awk '/^pub const NIGHTLY_KEYS/,/^\];/' crates/freya-update/src/signing.rs |
+            grep -o '"ssh-ed25519 [^"]*"' | tr -d '"' |
+            awk '{ print "freya-nightly namespaces=\"freya-nightly\" " $1 " " $2 }' \
+            > "$RUNNER_TEMP/allowed_nightly_signers"
+          test -s "$RUNNER_TEMP/allowed_nightly_signers"
+          ssh-keygen -Y verify -f "$RUNNER_TEMP/allowed_nightly_signers" -I freya-nightly \
+            -n freya-nightly -s artifacts/SHA256SUMS.sig < artifacts/SHA256SUMS
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-checksums: artifacts/SHA256SUMS.txt
+          subject-checksums: artifacts/SHA256SUMS
       - name: Publish rolling nightly pre-release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -279,6 +305,8 @@ jobs:
           cat > notes.md <<NOTES
           Automatic nightly build of \`main\` at \`${short}\` (run ${RUN_NUMBER}). Replaced on every push to \`main\`.
 
+          Opt in to automatic nightly updates in **Settings → General → Updates** (client) or **Settings → Server → Updates** (server), or install manually:
+
           - **macOS (Apple Silicon):** unzip \`Freya-nightly-macos-aarch64.app.zip\` / \`FreyaServer-nightly-macos-aarch64.app.zip\` and move the app bundle to \`/Applications\`. Because nightly builds are unsigned, remove the quarantine flag once:
 
             \`\`\`sh
@@ -289,7 +317,7 @@ jobs:
 
           Verify downloads:
           \`\`\`sh
-          shasum -a 256 -c SHA256SUMS.txt
+          shasum -a 256 -c SHA256SUMS
           gh attestation verify Freya-nightly-macos-aarch64.app.zip -R ${GITHUB_REPOSITORY}
           \`\`\`
           NOTES

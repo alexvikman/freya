@@ -680,23 +680,35 @@ fn the_player_reckons_the_sizes_the_server_makes() {
 
 /// An update of the server always available, counting how often it was asked for anew.
 #[derive(Default)]
-struct Offered(std::sync::atomic::AtomicUsize);
+struct Offered {
+    asked: std::sync::atomic::AtomicUsize,
+    channel: std::sync::Mutex<freya_protocol::UpdateChannel>,
+}
 
 impl freya_server::Updating for Offered {
     fn status(&self) -> freya_protocol::ServerUpdate {
         freya_protocol::ServerUpdate {
             state: "available".into(),
             version: "9.0.0".into(),
+            channel: *self.channel.lock().unwrap(),
             ..Default::default()
         }
     }
 
     fn check(&self) {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.asked
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn install(&self) {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.asked
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn set_channel(&self, channel: freya_protocol::UpdateChannel) {
+        *self.channel.lock().unwrap() = channel;
+        self.asked
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -790,11 +802,30 @@ fn only_a_device_with_a_token_is_answered() {
     let token = logged_in(&accounts, "Mac").access;
     let mac = connect(&address, Some(token.clone()), None);
     assert_eq!(mac.stats().unwrap().tracks, 1);
-    // An admin sees the server's update and asks for one.
+    // An admin sees the server's update, asks for one, and can switch its release channel.
+    assert!(version.has_capability("update-channels"));
     assert_eq!(mac.0.server_update().unwrap().version, "9.0.0");
+    assert_eq!(
+        mac.0.server_update().unwrap().channel,
+        freya_protocol::UpdateChannel::Stable
+    );
     mac.0.check_server_update().unwrap();
-    assert_eq!(offered.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(offered.asked.load(std::sync::atomic::Ordering::Relaxed), 1);
+    mac.0
+        .set_server_update_channel(freya_protocol::UpdateChannel::Nightly)
+        .unwrap();
+    assert_eq!(
+        mac.0.server_update().unwrap().channel,
+        freya_protocol::UpdateChannel::Nightly
+    );
+    assert_eq!(offered.asked.load(std::sync::atomic::Ordering::Relaxed), 2);
     assert!(stranger.0.server_update().is_err());
+    assert!(
+        stranger
+            .0
+            .set_server_update_channel(freya_protocol::UpdateChannel::Nightly)
+            .is_err()
+    );
     assert!(mac.events().is_ok());
     let audio = agent
         .get(&audio_url(&address, &track))
@@ -954,7 +985,13 @@ fn only_a_device_with_a_token_is_answered() {
     assert!(refused.0.contains("admin"), "{refused:?}");
     assert!(phone.0.server_update().is_err());
     assert!(phone.0.install_server_update().is_err());
-    assert_eq!(offered.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert!(
+        phone
+            .0
+            .set_server_update_channel(freya_protocol::UpdateChannel::Stable)
+            .is_err()
+    );
+    assert_eq!(offered.asked.load(std::sync::atomic::Ordering::Relaxed), 2);
     assert!(phone.set_settings(&ServerSettings::default()).is_err());
     assert!(phone.rescan().is_err());
     assert!(phone.server_folders(None).is_err());

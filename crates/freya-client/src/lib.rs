@@ -947,6 +947,20 @@ impl Http {
         self.server_update_asked("/server/update/install")
     }
 
+    /// Switches the server's release channel (`stable` or `nightly`); only for an admin.
+    pub fn set_server_update_channel(
+        &self,
+        channel: freya_protocol::UpdateChannel,
+    ) -> ApiResult<()> {
+        match self.send_json(
+            "/server/update/channel",
+            &serde_json::json!({ "channel": channel }),
+        )? {
+            (200, _) => Ok(()),
+            (status, body) => Err(error(status, &body)),
+        }
+    }
+
     fn server_update_asked(&self, path: &str) -> ApiResult<()> {
         match self.send_json(path, &serde_json::Value::Null)? {
             (200, _) => Ok(()),

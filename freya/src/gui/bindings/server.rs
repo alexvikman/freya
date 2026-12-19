@@ -121,6 +121,15 @@ pub(super) fn bind(b: &Binder) {
     );
     b.bind(
         "Server",
+        "set-update-channel",
+        Box::new(|app, args| {
+            let remote = app.library.remote();
+            let channel = freya_protocol::UpdateChannel::from_name(&text_arg(args, 0));
+            app.server.set_update_channel(remote, channel);
+        }),
+    );
+    b.bind(
+        "Server",
         "set-server-name",
         Box::new(|app, args| {
             app.library.set_server_name(&text_arg(args, 0));

@@ -7,8 +7,8 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use freya_protocol::ServerUpdate;
-use freya_update::{Product, State, Updater};
+use freya_protocol::{ServerUpdate, UpdateChannel as ProtocolChannel};
+use freya_update::{Product, State, UpdateChannel, Updater};
 
 /// How long after starting the server first looks: not while it opens the library.
 const FIRST_CHECK: Duration = Duration::from_secs(60);
@@ -22,16 +22,39 @@ pub const RESTART_EXIT_CODE: i32 = 75;
 /// What the server ends with: 0, or [`RESTART_EXIT_CODE`] after an update.
 pub static EXIT_CODE: AtomicI32 = AtomicI32::new(0);
 
+fn to_update_channel(channel: ProtocolChannel) -> UpdateChannel {
+    match channel {
+        ProtocolChannel::Stable => UpdateChannel::Stable,
+        ProtocolChannel::Nightly => UpdateChannel::Nightly,
+    }
+}
+
+fn to_protocol_channel(channel: UpdateChannel) -> ProtocolChannel {
+    match channel {
+        UpdateChannel::Stable => ProtocolChannel::Stable,
+        UpdateChannel::Nightly => ProtocolChannel::Nightly,
+    }
+}
+
 /// The server's updater, shared by the API, the menu and its own thread.
 pub struct Updates {
     updater: Mutex<Updater>,
+    on_channel: Option<Box<dyn Fn(ProtocolChannel) + Send + Sync>>,
 }
 
 impl Updates {
-    /// Starts looking for updates; `stop` stops the server once one is installed.
-    pub fn start(stop: Sender<()>) -> Arc<Self> {
+    /// Starts looking for updates on `channel`; `stop` stops the server once one is installed,
+    /// and `on_channel` persists channel changes made by an admin.
+    pub fn start(
+        stop: Sender<()>,
+        channel: ProtocolChannel,
+        on_channel: impl Fn(ProtocolChannel) + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        let mut updater = Updater::new(Product::Server, env!("CARGO_PKG_VERSION"));
+        updater.set_channel(to_update_channel(channel));
         let updates = Arc::new(Self {
-            updater: Mutex::new(Updater::new(Product::Server, env!("CARGO_PKG_VERSION"))),
+            updater: Mutex::new(updater),
+            on_channel: Some(Box::new(on_channel)),
         });
         let follower = Arc::clone(&updates);
         let _ = std::thread::Builder::new()
@@ -60,7 +83,7 @@ impl Updates {
             if let State::Installed(release) = updater.state() {
                 log::info!(
                     "Freya Server {} is installed; restarting",
-                    release.version()
+                    release.display_version()
                 );
                 // Under launchd or systemd, they start it again; otherwise it starts the new
                 // one itself, once this one has ended.
@@ -78,9 +101,9 @@ impl Updates {
     /// The menu's line for an update, when one is available: "Update to 0.4.1…".
     pub fn offered(&self) -> Option<String> {
         match self.updater().state() {
-            State::Available(release) => Some(format!("Update to {}…", release.version())),
+            State::Available(release) => Some(format!("Update to {}…", release.display_version())),
             State::Downloading { release, .. } => {
-                Some(format!("Updating to {}…", release.version()))
+                Some(format!("Updating to {}…", release.display_version()))
             }
             _ => None,
         }
@@ -109,8 +132,10 @@ impl crate::serve::Updating for Updates {
         };
         ServerUpdate {
             state: state.into(),
-            current: updater.current().into(),
-            version: release.map(|r| r.version().to_owned()).unwrap_or_default(),
+            current: updater.current_display(),
+            version: release
+                .map(freya_update::Release::display_version)
+                .unwrap_or_default(),
             notes: release
                 .and_then(|r| r.body.as_deref())
                 .map(freya_update::plain_notes)
@@ -119,6 +144,7 @@ impl crate::serve::Updating for Updates {
             error: error.into(),
             can_install: updater.can_install(),
             page: release.map(|r| r.html_url.clone()).unwrap_or_default(),
+            channel: to_protocol_channel(updater.channel()),
         }
     }
 
@@ -129,6 +155,17 @@ impl crate::serve::Updating for Updates {
     fn install(&self) {
         // Where the server cannot install itself, the admin is shown the page instead.
         let _ = self.updater().install();
+    }
+
+    fn set_channel(&self, channel: ProtocolChannel) {
+        {
+            let mut updater = self.updater();
+            updater.set_channel(to_update_channel(channel));
+            updater.check(true, None);
+        }
+        if let Some(on_channel) = &self.on_channel {
+            on_channel(channel);
+        }
     }
 }
 

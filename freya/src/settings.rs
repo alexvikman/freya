@@ -31,6 +31,8 @@ pub struct Settings {
     pub equalizer: EqualizerSettings,
     /// Whether Freya looks for updates on its own, at launch and once a day.
     pub check_for_updates: bool,
+    /// Which release channel Freya updates from: `"stable"` (default) or `"nightly"`.
+    pub update_channel: String,
     /// Whether the window's close button keeps Freya running, playing on, as music apps do:
     /// in the notification area on Windows, minimized on Linux (see `gui::app::closing`).
     pub close_minimizes: bool,
@@ -121,6 +123,7 @@ impl Default for Settings {
             visualizer_fps: 30,
             equalizer: EqualizerSettings::default(),
             check_for_updates: true,
+            update_channel: "stable".to_owned(),
             close_minimizes: true,
             stream_cache_gb: None,
             stream_quality: "auto".to_owned(),

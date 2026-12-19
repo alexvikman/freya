@@ -19,7 +19,7 @@ pub(super) fn bind(b: &Binder) {
         "skip",
         Box::new(|app, _| {
             if let update::State::Available(release) = app.updater.state() {
-                app.settings.skipped_update = Some(release.version().to_owned());
+                app.settings.skipped_update = Some(release.display_version());
             }
             app.updater.later();
         }),
@@ -31,6 +31,17 @@ pub(super) fn bind(b: &Binder) {
             if let Some(Value::Bool(on)) = args.first() {
                 app.settings.check_for_updates = *on;
             }
+        }),
+    );
+    b.bind(
+        "Updates",
+        "set-channel",
+        Box::new(|app, args| {
+            let channel = update::UpdateChannel::from_name(&text_arg(args, 0));
+            app.settings.update_channel = channel.as_str().to_owned();
+            app.settings.skipped_update = None;
+            app.updater.set_channel(channel);
+            app.updater.check(true, None);
         }),
     );
 }

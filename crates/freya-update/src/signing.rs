@@ -13,11 +13,22 @@ use base64::engine::general_purpose::STANDARD;
 /// key for anything else is not taken for one.
 pub const NAMESPACE: &str = "freya-release";
 
+/// Separate namespace for rolling nightly builds so a nightly key can never sign a stable
+/// release and vice versa.
+pub const NIGHTLY_NAMESPACE: &str = "freya-nightly";
+
 /// Public keys whose signatures Freya accepts for its releases, as in an OpenSSH `.pub` file.
 /// More than one allows a key to be replaced: releases signed with the new key are accepted by
 /// Freyas that know both.
 pub const RELEASE_KEYS: &[&str] = &[
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGb2PDcF4r6PkdFcm4pzbCxzZPZuDls5ZJSICMFe91Bd freya-release",
+];
+
+/// Public keys accepted only when the user has opted into the Nightly update channel.
+/// Its private half lives in a separate `main`-only GitHub environment, isolated from the
+/// stable release key.
+pub const NIGHTLY_KEYS: &[&str] = &[
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKI4aNMzY/pMFkFlhanC5FnuLnPBCYC4ATxZE2wBlxVH freya-nightly",
 ];
 
 /// Reads an SSH wire-format `string`: a u32 length, then that many bytes.
@@ -174,6 +185,9 @@ xcP61CPgOwOVIBNUtfu4L7oB6adYtK51EC
     #[test]
     fn release_keys_parse() {
         for key in RELEASE_KEYS {
+            key_from_line(key).unwrap();
+        }
+        for key in NIGHTLY_KEYS {
             key_from_line(key).unwrap();
         }
     }

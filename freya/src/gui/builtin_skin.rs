@@ -1296,6 +1296,7 @@ skin_api! {
         LastFm."waiting" => set_waiting, get_waiting;
         LastFm."error" => set_error, get_error;
         Updates."check-automatically" => set_check_automatically, get_check_automatically;
+        Updates."channel" => set_channel, get_channel;
         Server."remote" => set_remote, get_remote;
         Server."name" => set_name, get_name;
         Server."address" => set_address, get_address;
@@ -1314,6 +1315,7 @@ skin_api! {
         Server."update-progress" => set_update_progress, get_update_progress;
         Server."update-error" => set_update_error, get_update_error;
         Server."update-can-install" => set_update_can_install, get_update_can_install;
+        Server."update-channel" => set_update_channel, get_update_channel;
         Server."user" => set_user, get_user;
         Server."user-initial" => set_user_initial, get_user_initial;
         Server."has-password" => set_has_password, get_has_password;
@@ -1538,6 +1540,7 @@ skin_api! {
         Updates."later" => on_later, invoke_later();
         Updates."skip" => on_skip, invoke_skip();
         Updates."set-check-automatically" => on_set_check_automatically, invoke_set_check_automatically(on: bool);
+        Updates."set-channel" => on_set_channel, invoke_set_channel(channel: SharedString);
         LastFm."connect" => on_connect, invoke_connect();
         LastFm."cancel" => on_cancel, invoke_cancel();
         LastFm."disconnect" => on_disconnect, invoke_disconnect();
@@ -1562,6 +1565,7 @@ skin_api! {
         Server."set-start-at-login" => on_set_start_at_login, invoke_set_start_at_login(on: bool);
         Server."check-update" => on_check_update, invoke_check_update();
         Server."install-update" => on_install_update, invoke_install_update();
+        Server."set-update-channel" => on_set_update_channel, invoke_set_update_channel(channel: SharedString);
         Server."browse-start" => on_browse_start, invoke_browse_start();
         Server."browse-into" => on_browse_into, invoke_browse_into(index: i32);
         Server."browse-up" => on_browse_up, invoke_browse_up();

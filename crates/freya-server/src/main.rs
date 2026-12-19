@@ -197,6 +197,7 @@ fn run(address: &str, data: &Path) -> Result<(), String> {
     let settings_file = data.join("settings.toml");
     let scrobbles = data.join("lastfm");
     let (settings, damaged) = settings::load(&settings_file);
+    let initial_update_channel = settings.update_channel;
     let config = ServiceConfig {
         settings,
         settings_file: Some(settings_file),
@@ -218,7 +219,21 @@ fn run(address: &str, data: &Path) -> Result<(), String> {
     let (stop, stopped) = channel();
     #[cfg(any(target_os = "macos", windows))]
     let menu_stop = stop.clone();
-    let updates = freya_server::updates::Updates::start(stop.clone());
+    let updates = {
+        let service = Arc::clone(&service);
+        freya_server::updates::Updates::start(
+            stop.clone(),
+            initial_update_channel,
+            move |channel| {
+                if let Ok(mut current) = service.settings() {
+                    current.update_channel = channel;
+                    if let Err(e) = service.set_settings(&current) {
+                        log::warn!("could not save update channel: {e}");
+                    }
+                }
+            },
+        )
+    };
     {
         let stop = stop.clone();
         service.on_restart(move || {
