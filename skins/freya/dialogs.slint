@@ -2147,6 +2147,7 @@ export component ServerUpdateForm inherits MenuSurface {
                 : state == "installed" || state == "restarting" ? "Restarting Freya Server…"
                 : state == "updated" ? "Freya Server updated to " + Server.update-current
                 : state == "failed" ? "Server update failed"
+                : Server.update-current != "" ? "Freya Server " + Server.update-current
                 : "Server Updates";
             font-size: 16px;
             font-weight: 600;
@@ -2164,6 +2165,8 @@ export component ServerUpdateForm inherits MenuSurface {
                 : state == "installed" || state == "restarting" ? "Waiting for " + (Server.name != "" ? Server.name : "the server") + " to come back as " + Server.update-version + "…"
                 : state == "updated" ? (Server.name != "" ? Server.name : "Your server") + " restarted and is now running " + Server.update-current + "."
                 : state == "failed" ? Server.update-error
+                : state == "idle" && Server.update-current != "" ? (Server.name != "" ? Server.name : "Your server") + " is running version " + Server.update-current + "."
+                : state == "" ? "Checking server status…"
                 : "";
             visible: self.text != "";
             font-size: 14px;
@@ -2242,7 +2245,20 @@ export component ServerUpdateForm inherits MenuSurface {
                 clicked => { root.closed(); }
             }
         }
-        if state == "checking" || state == "up-to-date" || state == "updated" || state == "idle": HorizontalLayout {
+        if state == "idle": HorizontalLayout {
+            spacing: 8px;
+
+            Rectangle { horizontal-stretch: 1; }
+            TextButton {
+                text: "Check for Updates";
+                clicked => { Server.check-update(); }
+            }
+            TextButton {
+                text: "Close";
+                clicked => { root.closed(); }
+            }
+        }
+        if state == "checking" || state == "up-to-date" || state == "updated" || state == "": HorizontalLayout {
             alignment: end;
 
             TextButton {

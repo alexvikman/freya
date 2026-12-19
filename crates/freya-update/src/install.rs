@@ -437,16 +437,33 @@ fn spawn_windows_restart(product: Product, exe: &Path) -> Result<()> {
     Ok(())
 }
 
+/// PowerShell command used by [`spawn_windows_msi_upgrade`] to wait for the running process,
+/// invoke `msiexec.exe` with an explicitly quoted `.msi` path (Windows PowerShell 5.1's
+/// `Start-Process -ArgumentList @(...)` joins array elements without quoting paths that contain
+/// spaces), clean up the staged `.msi`, and relaunch the updated executable.
+const WINDOWS_MSI_UPGRADE_SCRIPT: &str = concat!(
+    "Wait-Process -Id ([int]$env:FREYA_WAIT_PID) -ErrorAction SilentlyContinue; ",
+    "$q = [char]34; ",
+    "$msiArgs = '/i ' + $q + $env:FREYA_UPDATE_MSI + $q + ' /passive /norestart'; ",
+    "$p = Start-Process -FilePath msiexec.exe -ArgumentList $msiArgs -Wait -PassThru; ",
+    "Remove-Item -LiteralPath $env:FREYA_UPDATE_MSI -Force -ErrorAction SilentlyContinue; ",
+    "if ($p -and ($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010)) { Start-Process -FilePath $env:FREYA_RESTART_EXE }"
+);
+
+/// Strips Windows' `\\?\` verbatim path prefix, which `msiexec.exe` does not accept.
+fn strip_verbatim_prefix(path: &Path) -> &Path {
+    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(stripped) => Path::new(stripped),
+        None => path,
+    }
+}
+
 /// Waits for the current Windows process to exit, runs the staged `.msi` upgrade with `/passive`
 /// (unattended progress UI; prompts UAC once when upgrading a per-machine install), removes the
 /// temporary `.msi`, and relaunches `exe` if the upgrade succeeded.
 fn spawn_windows_msi_upgrade(msi: &Path, exe: &Path) -> Result<()> {
-    let script = concat!(
-        "Wait-Process -Id ([int]$env:FREYA_WAIT_PID) -ErrorAction SilentlyContinue; ",
-        "$p = Start-Process -FilePath msiexec.exe -ArgumentList @('/i', $env:FREYA_UPDATE_MSI, '/passive', '/norestart') -Wait -PassThru; ",
-        "Remove-Item -LiteralPath $env:FREYA_UPDATE_MSI -Force -ErrorAction SilentlyContinue; ",
-        "if ($p -and ($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010)) { Start-Process -FilePath $env:FREYA_RESTART_EXE }"
-    );
+    let msi = strip_verbatim_prefix(msi);
+    let exe = strip_verbatim_prefix(exe);
     let mut cmd = Command::new("powershell.exe");
     cmd.args([
         "-NoProfile",
@@ -454,7 +471,7 @@ fn spawn_windows_msi_upgrade(msi: &Path, exe: &Path) -> Result<()> {
         "-WindowStyle",
         "Hidden",
         "-Command",
-        script,
+        WINDOWS_MSI_UPGRADE_SCRIPT,
     ])
     .env("FREYA_WAIT_PID", std::process::id().to_string())
     .env("FREYA_UPDATE_MSI", msi)
@@ -714,5 +731,39 @@ mod windows_tests {
         target.clean_up();
         assert!(!staged.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn windows_msi_script_quotes_path_without_embedded_double_quotes() {
+        // Avoid literal `"` in `-Command` (which powershell.exe's CLI parser can strip) and
+        // never pass an unquoted array to Start-Process -ArgumentList (breaks paths with spaces).
+        assert!(!WINDOWS_MSI_UPGRADE_SCRIPT.contains('"'));
+        assert!(WINDOWS_MSI_UPGRADE_SCRIPT.contains("[char]34"));
+        assert!(!WINDOWS_MSI_UPGRADE_SCRIPT.contains("-ArgumentList @("));
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\C:\Users\First Last\Freya-update.msi")),
+            Path::new(r"C:\Users\First Last\Freya-update.msi")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_msi_argument_expression_quotes_paths_with_spaces() {
+        let path = r"C:\Users\First Last\AppData\Local\Freya Server\cache\updates\Freya-update.msi";
+        let out = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$q = [char]34; Write-Output ('/i ' + $q + $env:FREYA_UPDATE_MSI + $q + ' /passive /norestart')",
+            ])
+            .env("FREYA_UPDATE_MSI", path)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{:?}", out);
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            format!(r#"/i "{path}" /passive /norestart"#)
+        );
     }
 }

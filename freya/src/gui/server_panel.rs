@@ -101,6 +101,10 @@ pub struct ServerPanel {
     /// How updating the server goes, for an admin, and when that was read.
     update: Option<freya_protocol::ServerUpdate>,
     update_read: Option<std::time::Instant>,
+    /// Target version while an update is downloading/installing, so a fast restart that jumps
+    /// straight from "downloading" to the new server's "idle" (or disconnects before an
+    /// "installed" poll) still transitions cleanly to "restarting" / "updated".
+    updating_to: Option<String>,
     /// Target version and start time while waiting for the server to finish restarting into an
     /// installed update, so a brief disconnect during restart is shown as "restarting".
     restarting_to: Option<(String, std::time::Instant)>,
@@ -161,6 +165,7 @@ impl ServerPanel {
             invite_error: String::new(),
             update: None,
             update_read: None,
+            updating_to: None,
             restarting_to: None,
             connection_code: None,
             connection_code_error: String::new(),
@@ -496,18 +501,24 @@ impl ServerPanel {
     fn apply_update_result(&mut self, result: Result<freya_protocol::ServerUpdate, String>) {
         match result {
             Ok(mut update) => {
+                if update.state == "downloading" && !update.version.is_empty() {
+                    self.updating_to = Some(update.version.clone());
+                }
                 if update.state == "installed" && self.restarting_to.is_none() {
-                    let target = if update.version.is_empty() {
+                    let target = if !update.version.is_empty() {
+                        update.version.clone()
+                    } else if let Some(target) = &self.updating_to {
+                        target.clone()
+                    } else {
                         self.update
                             .as_ref()
                             .map(|u| u.version.clone())
                             .unwrap_or_default()
-                    } else {
-                        update.version.clone()
                     };
                     if !target.is_empty() {
                         self.restarting_to = Some((target, std::time::Instant::now()));
                     }
+                    self.updating_to = None;
                     update.state = "restarting".into();
                     update.progress = 1.0;
                     self.update = Some(update);
@@ -516,6 +527,7 @@ impl ServerPanel {
                 if let Some((target, started)) = self.restarting_to.clone() {
                     if update.current == target {
                         self.restarting_to = None;
+                        self.updating_to = None;
                         update.state = "updated".into();
                         update.version = target;
                         update.progress = 1.0;
@@ -525,6 +537,7 @@ impl ServerPanel {
                     }
                     if update.state == "failed" {
                         self.restarting_to = None;
+                        self.updating_to = None;
                         self.update = Some(update);
                         return;
                     }
@@ -536,10 +549,40 @@ impl ServerPanel {
                         return;
                     }
                     self.restarting_to = None;
+                    self.updating_to = None;
+                }
+                if let Some(target) = self.updating_to.clone() {
+                    if update.current == target {
+                        self.updating_to = None;
+                        update.state = "updated".into();
+                        update.version = target;
+                        update.progress = 1.0;
+                        self.refresh_wanted = true;
+                        self.update = Some(update);
+                        return;
+                    }
+                    if update.state != "downloading" {
+                        self.updating_to = None;
+                    }
+                }
+                // Keep the "updated" confirmation across routine background "idle" polls for the
+                // same server version so an open dialog does not abruptly go blank.
+                if update.state == "idle"
+                    && self
+                        .update
+                        .as_ref()
+                        .is_some_and(|u| u.state == "updated" && u.current == update.current)
+                {
+                    return;
                 }
                 self.update = Some(update);
             }
             Err(e) => {
+                if self.restarting_to.is_none()
+                    && let Some(target) = self.updating_to.take()
+                {
+                    self.restarting_to = Some((target, std::time::Instant::now()));
+                }
                 if let Some((target, started)) = self.restarting_to.clone() {
                     if started.elapsed() < SERVER_RESTART_TIMEOUT {
                         let current = self
@@ -595,6 +638,7 @@ impl ServerPanel {
         let admin = self.account.as_ref().is_some_and(|a| a.role == Role::Admin);
         let Some(remote) = remote.filter(|_| admin) else {
             self.update = None;
+            self.updating_to = None;
             self.restarting_to = None;
             return;
         };
@@ -619,6 +663,7 @@ impl ServerPanel {
         let Some(remote) = remote else {
             return;
         };
+        self.updating_to = None;
         self.restarting_to = None;
         if let Some(update) = &mut self.update {
             update.state = "checking".into();
@@ -653,6 +698,9 @@ impl ServerPanel {
             return;
         };
         if let Some(update) = &mut self.update {
+            if !update.version.is_empty() {
+                self.updating_to = Some(update.version.clone());
+            }
             update.state = "downloading".into();
             update.progress = 0.0;
             update.error.clear();
@@ -793,6 +841,7 @@ impl ServerPanel {
         self.account = None;
         self.info = None;
         self.update = None;
+        self.updating_to = None;
         self.restarting_to = None;
     }
 
@@ -1483,5 +1532,44 @@ mod initial_tests {
         assert_eq!(status.version, "0.4.4");
         assert!(panel.restarting_to.is_none());
         assert!(panel.take_refresh_wanted());
+
+        // Subsequent background "idle" poll on the same version preserves "updated".
+        panel.apply_update_result(Ok(make("idle", "0.4.4", "")));
+        assert_eq!(panel.update.as_ref().unwrap().state, "updated");
+    }
+
+    #[test]
+    fn fast_server_restart_between_polls_still_marks_updated() {
+        let mut panel = super::ServerPanel::new();
+        let make = |state: &str, current: &str, version: &str| freya_protocol::ServerUpdate {
+            state: state.into(),
+            current: current.into(),
+            version: version.into(),
+            notes: "New features".into(),
+            progress: 0.5,
+            error: String::new(),
+            can_install: true,
+            page: String::new(),
+        };
+
+        // Update is downloading when the server finishes and restarts before the next poll.
+        panel.apply_update_result(Ok(make("downloading", "0.5.0", "0.5.2")));
+        assert_eq!(panel.updating_to.as_deref(), Some("0.5.2"));
+
+        // Case 1: next poll directly hits the restarted 0.5.2 server in "idle".
+        panel.apply_update_result(Ok(make("idle", "0.5.2", "")));
+        let status = panel.update.as_ref().unwrap();
+        assert_eq!(status.state, "updated");
+        assert_eq!(status.current, "0.5.2");
+        assert_eq!(status.version, "0.5.2");
+        assert!(panel.take_refresh_wanted());
+
+        // Case 2: disconnect during download/restart before an "installed" poll was ever seen.
+        panel.apply_update_result(Ok(make("downloading", "0.5.2", "0.5.3")));
+        panel.apply_update_result(Err("connection refused".into()));
+        assert_eq!(panel.update.as_ref().unwrap().state, "restarting");
+        panel.apply_update_result(Ok(make("idle", "0.5.3", "")));
+        assert_eq!(panel.update.as_ref().unwrap().state, "updated");
+        assert_eq!(panel.update.as_ref().unwrap().current, "0.5.3");
     }
 }
