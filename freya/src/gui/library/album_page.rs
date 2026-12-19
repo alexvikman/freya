@@ -28,12 +28,15 @@ impl LibraryPanel {
     /// none.
     pub(super) fn load_album_page(&mut self) {
         self.play_counts.clear();
+        self.more_albums.clear();
         let before = self.album_page.take();
         let (Some(db), Level::AlbumTracks { artist, album }) = (&self.db, self.level().clone())
         else {
+            self.more_by_artist_rows.sync(Vec::new());
             return;
         };
         if self.searching() {
+            self.more_by_artist_rows.sync(Vec::new());
             return;
         }
         self.play_counts = db
@@ -43,6 +46,33 @@ impl LibraryPanel {
                 log::warn!("library: {e}");
                 HashMap::new()
             });
+        // Other releases by the same artist for the "More by <Artist>" shelf under the tracks.
+        let mut others = if artist.is_some() {
+            db.albums(artist.as_deref()).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        others.retain(|other| other.name != album);
+        AlbumSort::ReleaseDate.sort(&mut others);
+        others.truncate(12);
+        let mut more_rows = Vec::with_capacity(others.len());
+        for other in &others {
+            let key = cover_key(other);
+            if !self.cover_rows.contains_key(&key) {
+                let row_idx = self.cover_order.len();
+                self.cover_order.push(key.clone());
+                self.cover_rows.insert(key, row_idx);
+            }
+            let mut row = row_value(&Item::Album(other.clone()), None, None);
+            if let Value::Struct(row) = &mut row
+                && self.is_favorite(other.artist.as_deref(), other.name.as_deref())
+            {
+                row.set_field("favorite".into(), Value::Bool(true));
+            }
+            more_rows.push(row);
+        }
+        self.more_albums = others;
+        self.more_by_artist_rows.sync(more_rows);
         let tracks: Vec<&Track> = self.items.iter().filter_map(Item::track).collect();
         let Some(first) = tracks.first() else {
             return;
@@ -171,6 +201,7 @@ impl LibraryPanel {
                         rgb.height(),
                     );
                     let _ = read.send((key, buffer));
+                    crate::gui::wake();
                 }
             });
         if let Err(e) = started {

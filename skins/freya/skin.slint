@@ -475,9 +475,19 @@ export component FreyaSkin inherits Window {
                 root.toggle-stage();
                 return accept;
             }
-            if (event.text == Key.Escape && root.stage) {
-                root.leave-stage();
-                return accept;
+            if (event.text == Key.Escape) {
+                if (root.stage) {
+                    root.leave-stage();
+                    return accept;
+                }
+                if (toolbar.search-typing) {
+                    root.suggesting = false;
+                    shortcuts.focus();
+                    return accept;
+                }
+                if (root.view == "library" && library.close-filter()) {
+                    return accept;
+                }
             }
             reject
         }
@@ -561,6 +571,7 @@ export component FreyaSkin inherits Window {
                                 height: 100%;
                                 visible: root.view == "library";
                                 find => { toolbar.focus-search(); }
+                                blur-filter => { shortcuts.focus(); }
                                 edit-artist(tab) => {
                                     Library.edit-artist();
                                     root.artist-tab = tab;
@@ -599,6 +610,7 @@ export component FreyaSkin inherits Window {
                                 height: 100%;
                                 tab <=> root.radio-tab;
                                 focus-search-tick: root.radio-focus-search;
+                                blur-search => { shortcuts.focus(); }
                                 add-station => { toolbar.add-station(); }
                                 edit-station(idx, name, url) => { toolbar.edit-station(idx, name, url); }
                             }
@@ -621,6 +633,7 @@ export component FreyaSkin inherits Window {
                                 edit-fanart-key => { fanart-popup.show(); }
                                 find-servers => { server-popup.show(); }
                                 show-server-update => { server-update-popup.show(); }
+                                show-update => { update-popup.show(); }
                                 back-up => { backup-popup.show(); }
                                 restore => { restore-popup.show(); }
                                 transfer(purpose) => {
@@ -658,15 +671,36 @@ export component FreyaSkin inherits Window {
     // Over the whole window, dimmed, as a dialog: it closes with Cancel, Save or Esc only.
     /// Whether the matches of what is typed show under the search field.
     property <bool> suggesting;
+    property <bool> suggestions-open: root.suggesting && toolbar.search-typing && toolbar.search-text != "" && Library.suggestions.length > 0;
+    property <length> suggestions-x: max(8px, toolbar.search-x + toolbar.search-width - 380px);
+    property <length> suggestions-y: toolbar.search-bottom + 6px;
+    property <int> window-clicks: App.click-count;
+    changed window-clicks => {
+        if (toolbar.search-typing) {
+            if (!(App.click-x >= toolbar.search-x
+                    && App.click-x <= toolbar.search-x + toolbar.search-width
+                    && App.click-y >= toolbar.search-y
+                    && App.click-y <= toolbar.search-bottom)
+                && !(root.suggestions-open
+                    && App.click-x >= root.suggestions-x
+                    && App.click-x <= root.suggestions-x + 380px
+                    && App.click-y >= root.suggestions-y
+                    && App.click-y <= root.suggestions-y + 520px)) {
+                root.suggesting = false;
+                shortcuts.focus();
+            }
+        }
+    }
 
-    if root.suggesting && toolbar.search-typing && toolbar.search-text != "" && Library.suggestions.length > 0: SuggestionList {
+    if root.suggestions-open: SuggestionList {
         width: 380px;
         // As tall as its matches.
         height: self.preferred-height;
-        x: max(8px, toolbar.search-x + toolbar.search-width - self.width);
-        y: toolbar.search-bottom + 6px;
+        x: root.suggestions-x;
+        y: root.suggestions-y;
         opened(i) => {
             root.suggesting = false;
+            shortcuts.focus();
             Library.open-suggestion(i);
         }
         all => {
@@ -1164,19 +1198,6 @@ export component FreyaSkin inherits Window {
 
     // Until a server is chosen, only how to connect to one.
     if !Server.chosen: WelcomeView { }
-
-    if Playlist.drop-hover: Rectangle {
-        border-width: 3px;
-        border-color: Theme.accent;
-        background: Theme.background.with-alpha(0.85);
-
-        Text {
-            text: "Drop to add to Up Next";
-            font-size: 18px;
-            font-weight: 600;
-            color: Theme.text;
-        }
-    }
 
     // Where scrolling by the middle button was started, while it scrolls.
     if App.autoscroll: Rectangle {

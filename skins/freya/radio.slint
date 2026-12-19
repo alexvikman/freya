@@ -590,9 +590,22 @@ component DirectoryStationView inherits Rectangle {
 /// Looks for stations in the radio directory by words, as they are typed.
 component RadioSearchField inherits Rectangle {
     forward-focus: input;
+    out property <bool> typing: input.has-focus;
+    callback blurred();
 
     public function focus-field() {
         input.focus();
+    }
+
+    property <int> window-clicks: App.click-count;
+    changed window-clicks => {
+        if (input.has-focus
+            && (App.click-x < self.absolute-position.x
+                || App.click-x > self.absolute-position.x + self.width
+                || App.click-y < self.absolute-position.y
+                || App.click-y > self.absolute-position.y + self.height)) {
+            root.blurred();
+        }
     }
 
     height: 34px;
@@ -704,6 +717,8 @@ component FilterToggleButton inherits Rectangle {
 export component RadioView inherits Rectangle {
     callback add-station();
     callback edit-station(int, string, string);
+    /// Fired when the user clicks outside the focused radio search input.
+    callback blur-search();
     /// "browse" or "saved".
     in-out property <string> tab: "browse";
     /// Incremented by the window on Cmd/Ctrl+F while Radio is shown.
@@ -787,6 +802,7 @@ export component RadioView inherits Rectangle {
 
                     radio-search := RadioSearchField {
                         width: root.tab == "browse" ? 240px : 0px;
+                        blurred => { root.blur-search(); }
                     }
                 }
                 if root.tab == "browse" && Radio.tags.length > 0: VerticalLayout {

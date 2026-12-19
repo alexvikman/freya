@@ -17,6 +17,67 @@ export component Icon inherits Path {
     stroke-width: stroked ? 1.8px : 0;
 }
 
+/// Animated four-bar equalizer indicator shown on the currently playing track row.
+/// Stops its timer automatically when paused or hidden (such as on row hover).
+export component PlayingBars inherits Rectangle {
+    in property <bool> active: true;
+    in property <color> bar-color: Theme.accent-text;
+
+    property <int> step: 0;
+    property <[length]> bar0: [4px, 12px, 7px, 10px];
+    property <[length]> bar1: [13px, 6px, 11px, 4px, 9px];
+    property <[length]> bar2: [7px, 14px, 5px];
+    property <[length]> bar3: [10px, 5px, 13px, 6px];
+
+    width: 14px;
+    height: 14px;
+
+    Timer {
+        interval: 160ms;
+        running: root.active;
+        triggered => {
+            root.step = mod(root.step + 1, 60);
+        }
+    }
+
+    Rectangle {
+        x: 0px;
+        y: parent.height - self.height;
+        width: 2px;
+        height: root.active ? root.bar0[mod(root.step, 4)] : 4px;
+        border-radius: 1px;
+        background: root.bar-color;
+        animate height { duration: 150ms; easing: ease-in-out; }
+    }
+    Rectangle {
+        x: 4px;
+        y: parent.height - self.height;
+        width: 2px;
+        height: root.active ? root.bar1[mod(root.step, 5)] : 7px;
+        border-radius: 1px;
+        background: root.bar-color;
+        animate height { duration: 150ms; easing: ease-in-out; }
+    }
+    Rectangle {
+        x: 8px;
+        y: parent.height - self.height;
+        width: 2px;
+        height: root.active ? root.bar2[mod(root.step, 3)] : 5px;
+        border-radius: 1px;
+        background: root.bar-color;
+        animate height { duration: 150ms; easing: ease-in-out; }
+    }
+    Rectangle {
+        x: 12px;
+        y: parent.height - self.height;
+        width: 2px;
+        height: root.active ? root.bar3[mod(root.step, 4)] : 6px;
+        border-radius: 1px;
+        background: root.bar-color;
+        animate height { duration: 150ms; easing: ease-in-out; }
+    }
+}
+
 /// Text that opens something when clicked, underlined while the pointer is on it. Plain text
 /// while it is not `enabled`.
 export component LinkText inherits Text {
@@ -35,6 +96,8 @@ export component LinkText inherits Text {
     }
 
     touch := TouchArea {
+        x: 0;
+        width: min(root.width, root.preferred-width);
         enabled: root.enabled;
         mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
         clicked => { root.clicked(); }
@@ -86,6 +149,8 @@ export component IconButton inherits Rectangle {
     /// For on/off buttons: drawn in the accent color while on.
     in property <bool> checkable;
     in property <bool> checked;
+    /// Kept highlighted while a popup menu attached to this button is open.
+    in property <bool> active;
     /// Faint and without effect when false.
     in property <bool> enabled: true;
     /// A red dot at the top right, for something that needs looking at.
@@ -111,7 +176,7 @@ export component IconButton inherits Rectangle {
         background: root.primary
             ? (touch.pressed ? Theme.accent.darker(15%) : Theme.accent)
             : !root.enabled ? transparent
-            : (touch.pressed ? Theme.pressed : (touch.has-hover ? Theme.hover : transparent));
+            : (touch.pressed || root.active ? Theme.pressed : (touch.has-hover ? Theme.hover : transparent));
 
         Icon {
             width: root.size * (root.primary ? 0.5 : 0.55);
@@ -285,6 +350,8 @@ export component MenuRow inherits Rectangle {
     /// Whether it is hovered, for a menu of its own to open.
     out property <bool> hovered: touch.has-hover;
     callback activated;
+    /// Fires as the pointer moves across this row, for directional submenu intent.
+    callback pointer-moved(length, length);
 
     height: 32px;
     border-radius: 6px;
@@ -348,6 +415,7 @@ export component MenuRow inherits Rectangle {
         mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
         enabled: root.enabled;
         clicked => { root.activated(); }
+        moved => { root.pointer-moved(self.mouse-x, self.mouse-y); }
     }
 }
 

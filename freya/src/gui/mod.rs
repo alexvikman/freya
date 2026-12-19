@@ -40,7 +40,8 @@ mod window_events;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -52,6 +53,46 @@ use crate::settings::Settings;
 use app::App;
 use skin_window::SkinWindow;
 use window_events::WindowEvents;
+
+/// Coalesces wakeups from background threads so bursts of arriving covers or RPC answers
+/// trigger a single immediate `App::tick` on the event loop instead of waiting for `IDLE_TICK`.
+static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+static WAKE_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+thread_local! {
+    static WAKE_APP: RefCell<Option<Weak<RefCell<App>>>> = const { RefCell::new(None) };
+}
+
+/// Wakes the UI event loop promptly so a finished background task (navigation fetch, cover
+/// decode, thumbnail build, etc.) is shown without waiting for the 200 ms `IDLE_TICK` timer.
+pub(crate) fn wake() {
+    #[cfg(test)]
+    WAKE_COUNT.fetch_add(1, Ordering::Relaxed);
+    if WAKE_PENDING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    if slint::invoke_from_event_loop(|| {
+        WAKE_PENDING.store(false, Ordering::Release);
+        WAKE_APP.with(|cell| {
+            let Some(app) = cell.borrow().as_ref().and_then(Weak::upgrade) else {
+                return;
+            };
+            if let Ok(mut app) = app.try_borrow_mut() {
+                app.tick();
+            }
+        });
+    })
+    .is_err()
+    {
+        WAKE_PENDING.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn wake_count() -> u64 {
+    WAKE_COUNT.load(Ordering::Relaxed)
+}
 
 /// How often the app checks the library's progress while it is read.
 const TICK: Duration = Duration::from_millis(33);
@@ -255,6 +296,7 @@ pub fn run(options: Options) -> anyhow::Result<()> {
         });
     }
     app.borrow_mut().refresh();
+    WAKE_APP.with(|cell| *cell.borrow_mut() = Some(Rc::downgrade(&app)));
 
     // Visualization frames run on their own timer, which only runs while there is something
     // to show; otherwise the event loop sleeps.
@@ -322,6 +364,7 @@ pub fn run(options: Options) -> anyhow::Result<()> {
     });
     // Until quit, not when the window closes: on macOS Freya stays in the Dock without it.
     let ran = slint::run_event_loop_until_quit();
+    WAKE_APP.with(|cell| *cell.borrow_mut() = None);
     one_freya::forget();
     ran.context("event loop failed")?;
     app.borrow_mut().save();

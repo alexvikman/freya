@@ -164,18 +164,26 @@ component AppMenuButton inherits Rectangle {
 
     property <string> open;
     property <int> open-at;
-    /// The menu pointed at: opened at once when none is open, else a moment later unless
-    /// another is pointed at meanwhile, so the mouse can cross another on its way to the items.
+    /// Pending submenu when crossing a neighbor row diagonally toward the currently open submenu.
     property <string> pointed;
     property <int> pointed-at;
+    property <length> last-x;
+    property <length> last-y;
+    property <bool> has-pointer;
+    property <bool> moving-right;
 
-    pointing := Timer {
-        interval: 120ms;
+    // Only used when the pointer enters another top-level item while actively moving right toward
+    // the open submenu; vertical browsing switches submenus immediately with zero delay.
+    stall := Timer {
+        interval: 160ms;
         running: false;
         triggered => {
             self.running = false;
-            root.open = root.pointed;
-            root.open-at = root.pointed-at;
+            root.moving-right = false;
+            if (root.pointed != "") {
+                root.open = root.pointed;
+                root.open-at = root.pointed-at;
+            }
         }
     }
 
@@ -185,17 +193,22 @@ component AppMenuButton inherits Rectangle {
         y: (parent.height - self.height) / 2;
         icon: Icons.more;
         size: 32px;
+        active: popup.is-open;
         label: "Menu";
         tooltip: "Menu";
         clicked => {
+            stall.running = false;
             root.open = "";
+            root.pointed = "";
+            root.has-pointer = false;
+            root.moving-right = false;
             popup.show();
         }
     }
 
     popup := PopupWindow {
         x: button.x;
-        y: button.y + button.height + 4px;
+        y: (parent.height + button.size) / 2 + 4px;
         close-policy: close-on-click-outside;
 
         HorizontalLayout {
@@ -216,21 +229,42 @@ component AppMenuButton inherits Rectangle {
                             submenu: true;
                             background: root.open == menu ? Theme.hover : transparent;
                             changed hovered => {
-                                if (self.hovered && root.open == "") {
-                                    pointing.running = false;
-                                    root.open = menu;
-                                    root.open-at = i;
-                                } else if (self.hovered && root.open != menu) {
+                                if (self.hovered) {
                                     root.pointed = menu;
                                     root.pointed-at = i;
-                                    pointing.running = false;
-                                    pointing.running = true;
-                                } else if (!self.hovered && root.pointed == menu) {
-                                    pointing.running = false;
+                                    if (root.open == "" || !root.moving-right) {
+                                        stall.running = false;
+                                        root.open = menu;
+                                        root.open-at = i;
+                                    } else if (root.open != menu) {
+                                        stall.running = false;
+                                        stall.running = true;
+                                    }
+                                } else if (root.pointed == menu) {
+                                    stall.running = false;
+                                    root.pointed = "";
                                 }
                             }
+                            pointer-moved(mx, my) => {
+                                if (root.has-pointer) {
+                                    if (mx - root.last-x > 0.5px && (mx - root.last-x) * 2.5 >= abs((i * 32px + my) - root.last-y)) {
+                                        root.moving-right = true;
+                                    } else if (mx - root.last-x < -0.5px || abs((i * 32px + my) - root.last-y) > 2px) {
+                                        root.moving-right = false;
+                                        if (root.open != menu) {
+                                            stall.running = false;
+                                            root.open = menu;
+                                            root.open-at = i;
+                                        }
+                                    }
+                                }
+                                root.has-pointer = true;
+                                root.last-x = mx;
+                                root.last-y = i * 32px + my;
+                            }
                             activated => {
-                                pointing.running = false;
+                                stall.running = false;
+                                root.moving-right = false;
                                 root.open = menu;
                                 root.open-at = i;
                             }
@@ -782,12 +816,13 @@ export component Sidebar inherits Rectangle {
 /// search, and the menu.
 /// The account's button: its user's initial in a circle, which opens the account's menu.
 component AccountButton inherits Rectangle {
+    in property <bool> active;
     callback clicked();
 
     width: 36px;
     height: 36px;
     border-radius: 18px;
-    background: touch.has-hover ? Theme.pressed : transparent;
+    background: touch.has-hover || root.active ? Theme.pressed : transparent;
     accessible-role: button;
     accessible-label: "Account: " + Server.user;
     accessible-action-default => { root.clicked(); }
@@ -823,6 +858,7 @@ export component Toolbar inherits HorizontalLayout {
     /// Where the search field is in the window, and whether the keyboard is in it, for the
     /// matches under it.
     out property <length> search-x: search.absolute-position.x;
+    out property <length> search-y: search.absolute-position.y;
     out property <length> search-bottom: search.absolute-position.y + search.height;
     out property <length> search-width: search.width;
     out property <bool> search-typing: search.typing;
@@ -992,6 +1028,7 @@ export component Toolbar inherits HorizontalLayout {
         icon: Icons.activity;
         stroked: true;
         size: 36px;
+        active: activity-popup.is-open;
         // In the accent color while Freya does something in the background.
         checked: App.activities.length > 0;
         label: "Activity";
@@ -1004,6 +1041,7 @@ export component Toolbar inherits HorizontalLayout {
         alignment: center;
 
         account := AccountButton {
+            active: account-popup.is-open;
             clicked => { account-popup.show(); }
         }
     }
@@ -1013,7 +1051,7 @@ export component Toolbar inherits HorizontalLayout {
     // What Freya is doing.
     activity-popup := PopupWindow {
         x: activity.x + activity.width - 320px;
-        y: activity.y + activity.height;
+        y: (root.height + activity.size) / 2 + 4px;
         width: 320px;
         close-policy: close-on-click-outside;
 
@@ -1046,7 +1084,7 @@ export component Toolbar inherits HorizontalLayout {
     // The account's menu, under its button at the right.
     account-popup := PopupWindow {
         x: root.width - self.width - root.right-edge;
-        y: root.height;
+        y: (root.height + 32px) / 2 + 4px;
         width: 260px;
         close-policy: close-on-click-outside;
 

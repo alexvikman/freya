@@ -81,6 +81,9 @@ enum Level {
     ArtistAlbums {
         artist: Option<String>,
     },
+    ArtistDiscography {
+        artist: Option<String>,
+    },
     GenreAlbums {
         genre: Option<String>,
     },
@@ -114,7 +117,10 @@ impl Level {
     /// How the skin best shows this list: see `Library.layout`.
     fn layout(&self) -> &'static str {
         match self {
-            Self::Albums | Self::ArtistAlbums { .. } | Self::GenreAlbums { .. } => "grid",
+            Self::Albums
+            | Self::ArtistAlbums { .. }
+            | Self::ArtistDiscography { .. }
+            | Self::GenreAlbums { .. } => "grid",
             Self::Genres | Self::Playlists => "grid",
             Self::Artists | Self::AlbumTracks { .. } => "list",
         }
@@ -309,6 +315,9 @@ pub struct LibraryPanel {
     opened: Vec<Level>,
     /// Search text; when not empty, search results are shown instead of `level`.
     query: String,
+    /// Quick client-side filter for titled views (`Artists`, `Albums`, `Genres`, `Playlists`,
+    /// `ArtistDiscography`); cleared automatically when navigating to another page.
+    list_filter: String,
     /// Told when what the rows need was asked of the server, on a thread of its own: they are
     /// read then.
     asking: Option<std::sync::mpsc::Receiver<()>>,
@@ -332,6 +341,8 @@ pub struct LibraryPanel {
     reveal_track: Option<(PathBuf, Duration)>,
     typed_suggest: Option<String>,
     suggested: Instant,
+    /// All loaded items before `list_filter` is applied.
+    unfiltered_items: Vec<Item>,
     items: Vec<Item>,
     rows: ModelRows,
     title: String,
@@ -476,6 +487,9 @@ pub struct LibraryPanel {
     album_match_error: String,
     album_rows: ModelRows,
     popular_rows: ModelRows,
+    /// Other albums by the shown album's artist, for `Library.more-by-artist`.
+    more_albums: Vec<Album>,
+    more_by_artist_rows: ModelRows,
     /// The letters to jump to in the artists or albums shown, for `Library.letters`.
     letter_rows: ModelRows,
     /// `Library.album-filters`.
@@ -544,6 +558,7 @@ impl LibraryPanel {
             covers_dir: covers,
             opened: vec![Level::Artists],
             query: String::new(),
+            list_filter: String::new(),
             asking: None,
             plays_written: std::sync::mpsc::channel(),
             connecting: None,
@@ -556,6 +571,7 @@ impl LibraryPanel {
             reveal_track: None,
             typed_suggest: None,
             suggested: Instant::now() - TYPING_PAUSE,
+            unfiltered_items: Vec::new(),
             items: Vec::new(),
             rows: ModelRows::new(),
             title: String::new(),
@@ -645,6 +661,8 @@ impl LibraryPanel {
             album_match_error: String::new(),
             album_rows: ModelRows::new(),
             popular_rows: ModelRows::new(),
+            more_albums: Vec::new(),
+            more_by_artist_rows: ModelRows::new(),
             letter_rows: ModelRows::new(),
             album_filter_rows: ModelRows::new(),
             playlist_page: None,

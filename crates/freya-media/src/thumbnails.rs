@@ -110,6 +110,7 @@ impl<J: Send + 'static> Worker<J> {
         threads: usize,
         most: usize,
         done: Sender<Done>,
+        on_done: Option<Arc<dyn Fn() + Send + Sync>>,
         run: impl Fn(Vec<(String, J)>) -> Vec<Done> + Send + Sync + 'static,
     ) -> Option<Self> {
         let jobs = Arc::new((
@@ -123,15 +124,25 @@ impl<J: Send + 'static> Worker<J> {
         let run = Arc::new(run);
         let mut started = 0;
         for _ in 0..threads {
-            let (jobs, run, done) = (Arc::clone(&jobs), Arc::clone(&run), done.clone());
+            let (jobs, run, done, on_done) = (
+                Arc::clone(&jobs),
+                Arc::clone(&run),
+                done.clone(),
+                on_done.clone(),
+            );
             let thread = std::thread::Builder::new()
                 .name(name.into())
                 .spawn(move || {
                     while let Some(next) = next_jobs(&jobs, most) {
-                        for made in run(next) {
+                        let results = run(next);
+                        let any = !results.is_empty();
+                        for made in results {
                             if done.send(made).is_err() {
                                 return;
                             }
+                        }
+                        if any && let Some(wake) = &on_done {
+                            wake();
                         }
                     }
                 });
@@ -205,6 +216,7 @@ pub struct Thumbnails {
     backdrop_jobs: Option<Sender<(String, String)>>,
     finished_tx: Sender<Done>,
     finished: Receiver<Done>,
+    on_done: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Keys whose file was made again since the library last asked, so it reads them anew.
     remade: Vec<String>,
 }
@@ -227,8 +239,15 @@ impl Thumbnails {
             backdrop_jobs: None,
             finished_tx,
             finished,
+            on_done: None,
             remade: Vec::new(),
         }
+    }
+
+    /// Calls `wake` on a worker thread whenever new thumbnails or backdrops are ready to poll.
+    pub fn with_wake(mut self, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        self.on_done = Some(wake);
+        self
     }
 
     /// Takes the pictures in the grid's size from `small`, a library that makes them so: a
@@ -508,6 +527,7 @@ impl Thumbnails {
                 THREADS,
                 1,
                 self.finished_tx.clone(),
+                self.on_done.clone(),
                 move |jobs: Vec<(String, ArtistWork)>| {
                     let make = |(key, work): (String, ArtistWork)| {
                         let (shown, large, remade) = make_artist(&dir, &pictures, &key, work)
@@ -544,6 +564,7 @@ impl Thumbnails {
                 THREADS,
                 most,
                 self.finished_tx.clone(),
+                self.on_done.clone(),
                 move |jobs: Vec<(String, PictureJob)>| {
                     let checksums: Vec<String> = jobs.into_iter().map(|(key, _)| key).collect();
                     let mut smalls = small
@@ -583,6 +604,7 @@ impl Thumbnails {
             let dir = self.dir.clone();
             let pictures = self.pictures.clone();
             let finished = self.finished_tx.clone();
+            let on_done = self.on_done.clone();
             let started = std::thread::Builder::new()
                 .name("freya-backdrops".into())
                 .spawn(move || {
@@ -593,6 +615,9 @@ impl Thumbnails {
                         });
                         if finished.send(Done::Backdrop { key, made }).is_err() {
                             break;
+                        }
+                        if let Some(wake) = &on_done {
+                            wake();
                         }
                     }
                 });
@@ -636,7 +661,7 @@ type Made = (Option<PathBuf>, Option<PathBuf>, bool);
 /// The files of a portrait named `base`: in the grid's size, and large.
 fn portrait_files(dir: &Path, base: &str) -> (PathBuf, PathBuf) {
     (
-        dir.join(format!("{base}-{SIZE}.jpg")),
+        dir.join(format!("{base}-p{SIZE}.jpg")),
         dir.join(format!("{base}-large.jpg")),
     )
 }
@@ -647,6 +672,20 @@ fn from_kept(dir: &Path, pictures: &PictureSource, checksum: &str) -> Result<Opt
     let (shown, large) = portrait_files(dir, checksum);
     if shown.exists() && large.exists() {
         return Ok(Some((Some(shown), Some(large), false)));
+    }
+    let _ = std::fs::remove_file(dir.join(format!("{checksum}-{SIZE}.jpg")));
+    if large.exists()
+        && let Ok(picture) = image::open(&large)
+    {
+        let thumbnail =
+            crate::crop_portrait(&picture, SIZE, image::imageops::FilterType::Triangle).to_rgb8();
+        save_jpeg(
+            dir,
+            &format!("{checksum}-p{SIZE}"),
+            &thumbnail,
+            JPEG_QUALITY,
+        )?;
+        return Ok(Some((Some(shown), Some(large), true)));
     }
     let Some(bytes) = pictures(checksum) else {
         return Ok(None);
@@ -673,10 +712,9 @@ fn save_portrait(
         &large.to_rgb8(),
         JPEG_QUALITY,
     )?;
-    let thumbnail = picture
-        .resize_to_fill(SIZE, SIZE, image::imageops::FilterType::Triangle)
-        .to_rgb8();
-    save_jpeg(dir, &format!("{base}-{SIZE}"), &thumbnail, JPEG_QUALITY)?;
+    let thumbnail =
+        crate::crop_portrait(picture, SIZE, image::imageops::FilterType::Triangle).to_rgb8();
+    save_jpeg(dir, &format!("{base}-p{SIZE}"), &thumbnail, JPEG_QUALITY)?;
     Ok(portrait_files(dir, base))
 }
 
@@ -933,7 +971,7 @@ mod tests {
             Some(
                 cache
                     .join("covers")
-                    .join(format!("{red}-{SIZE}.jpg"))
+                    .join(format!("{red}-p{SIZE}.jpg"))
                     .as_path()
             )
         );

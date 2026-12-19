@@ -183,13 +183,40 @@ impl LibraryPanel {
         self.reload();
     }
 
-    /// Opens the artist of the album shown.
+    /// Opens the artist of the album or discography shown.
     pub fn open_album_artist(&mut self) {
-        if let Level::AlbumTracks { artist, .. } = self.level().clone() {
-            self.opened.push(Level::ArtistAlbums { artist });
-            self.query.clear();
-            self.reload();
+        match self.level().clone() {
+            Level::AlbumTracks { artist, .. } | Level::ArtistDiscography { artist } => {
+                self.opened.push(Level::ArtistAlbums { artist });
+                self.query.clear();
+                self.reload();
+            }
+            _ => {}
         }
+    }
+
+    /// Opens the `index`th album from "More by Artist" on the shown album's page.
+    pub fn open_more_album(&mut self, index: usize) {
+        let Some(album) = self.more_albums.get(index).cloned() else {
+            return;
+        };
+        self.opened.push(Level::AlbumTracks {
+            artist: album.artist,
+            album: album.name,
+        });
+        self.query.clear();
+        self.reload();
+    }
+
+    /// Opens the dedicated discography view for the shown artist or album's artist.
+    pub fn open_discography(&mut self) {
+        let artist = match self.level().clone() {
+            Level::ArtistAlbums { artist } | Level::AlbumTracks { artist, .. } => artist,
+            _ => return,
+        };
+        self.opened.push(Level::ArtistDiscography { artist });
+        self.query.clear();
+        self.reload();
     }
 
     /// What is open now.
@@ -265,14 +292,22 @@ impl LibraryPanel {
     }
 
     pub(super) fn reload_albums(&mut self) {
-        if matches!(self.level(), Level::ArtistAlbums { .. }) {
+        if matches!(
+            self.level(),
+            Level::ArtistAlbums { .. } | Level::ArtistDiscography { .. }
+        ) {
             self.reload();
         }
     }
 
     /// Whether an artist's albums are shown with their tracks, one album after another.
     pub(super) fn discography(&self) -> bool {
-        self.album_list && !self.searching() && matches!(self.level(), Level::ArtistAlbums { .. })
+        self.album_list
+            && !self.searching()
+            && matches!(
+                self.level(),
+                Level::ArtistAlbums { .. } | Level::ArtistDiscography { .. }
+            )
     }
 
     /// The rows of the album `row` is in, in a discography: from its album row to the next

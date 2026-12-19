@@ -7,7 +7,7 @@ use super::*;
 #[derive(Clone, Debug)]
 pub(super) struct Shown {
     layout: &'static str,
-    album_options: bool,
+    pub(super) album_options: bool,
     albums_options: bool,
     playlists_options: bool,
     artist_options: bool,
@@ -44,7 +44,11 @@ impl LibraryPanel {
         };
         Shown {
             layout,
-            album_options: listed && matches!(self.level(), Level::ArtistAlbums { .. }),
+            album_options: listed
+                && matches!(
+                    self.level(),
+                    Level::ArtistAlbums { .. } | Level::ArtistDiscography { .. }
+                ),
             albums_options: listed && *self.level() == Level::Albums,
             playlists_options: listed && *self.level() == Level::Playlists,
             artist_options: listed && *self.level() == Level::Artists,
@@ -88,6 +92,7 @@ impl LibraryPanel {
                 Value::Bool(self.opened.len() > 1 || !self.query.is_empty()),
             ),
             ("query", string(&self.query)),
+            ("list-filter", string(&self.list_filter)),
             ("scanning", Value::Bool(self.scanning)),
             (
                 "scan-folder",

@@ -70,6 +70,7 @@ impl Stations {
             .name("freya-stations-reload".into())
             .spawn(move || {
                 let _ = tx.send((generation, server.stations()));
+                crate::gui::wake();
             })
             .ok();
     }

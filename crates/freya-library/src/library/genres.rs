@@ -99,16 +99,25 @@ impl Library {
             )?
             .query_row([genre], |row| {
                 let summary: String = row.get(0)?;
-                let article = (!summary.is_empty()).then(|| -> rusqlite::Result<_> {
-                    Ok(GenreArticle {
-                        summary,
-                        description: row.get(1)?,
-                        url: row.get(2)?,
-                        source: row.get(3)?,
-                    })
+                let description: String = row.get(1)?;
+                let url: String = row.get(2)?;
+                let source: String = row.get(3)?;
+                let (summary, description) = if source == "Last.fm" {
+                    (
+                        freya_protocol::clean_lastfm_text(&summary),
+                        freya_protocol::clean_lastfm_text(&description),
+                    )
+                } else {
+                    (summary, description)
+                };
+                let article = (!summary.is_empty()).then_some(GenreArticle {
+                    summary,
+                    description,
+                    url,
+                    source,
                 });
                 Ok(Asked {
-                    answer: article.transpose()?,
+                    answer: article,
                     asked: from_epoch_millis(row.get(4)?),
                 })
             })
@@ -182,6 +191,24 @@ mod tests {
             .unwrap();
         assert_eq!(
             library.genre_article("Calssical").unwrap().unwrap().answer,
+            None
+        );
+
+        let stub = GenreArticle {
+            summary: "Read more on Last.fm.".into(),
+            description: String::new(),
+            url: String::new(),
+            source: "Last.fm".into(),
+        };
+        library
+            .set_genre_article("Dark Minimal Techno", Some(&stub), SystemTime::now())
+            .unwrap();
+        assert_eq!(
+            library
+                .genre_article("Dark Minimal Techno")
+                .unwrap()
+                .unwrap()
+                .answer,
             None
         );
     }

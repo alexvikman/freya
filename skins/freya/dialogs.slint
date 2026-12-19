@@ -926,10 +926,13 @@ component PictureTile inherits VerticalLayout {
         background: touch.has-hover ? Theme.hover : Theme.background;
 
         if root.choice.picture.width > 0: Image {
-            width: parent.width;
-            height: parent.height;
+            property <float> aspect: root.choice.picture.width / max(1, root.choice.picture.height);
+
+            width: max(parent.width, parent.height * self.aspect);
+            height: self.width / self.aspect;
+            x: (parent.width - self.width) / 2;
+            y: root.wide ? (parent.height - self.height) * 0.15 : 0;
             source: root.choice.picture;
-            image-fit: cover;
             image-rendering: smooth;
         }
         if root.choice.picture.width == 0: Icon {

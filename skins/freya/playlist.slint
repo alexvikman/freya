@@ -297,7 +297,7 @@ component PlaylistPageHead inherits Rectangle {
                             : root.page.sort == "duration" ? "Duration"
                             : "Custom order";
                         font-size: 15px;
-                        color: sort-touch.has-hover ? Theme.text : Theme.text-secondary;
+                        color: sort-touch.has-hover || sort-menu.is-open ? Theme.text : Theme.text-secondary;
                         vertical-alignment: center;
                     }
                     Icon {
@@ -306,7 +306,7 @@ component PlaylistPageHead inherits Rectangle {
                         height: 18px;
                         data: Icons.list;
                         stroked: true;
-                        color: sort-touch.has-hover ? Theme.text : Theme.text-secondary;
+                        color: sort-touch.has-hover || sort-menu.is-open ? Theme.text : Theme.text-secondary;
                     }
                     sort-touch := TouchArea {
                         mouse-cursor: pointer;
@@ -318,6 +318,7 @@ component PlaylistPageHead inherits Rectangle {
                 x: parent.width - root.pad - 200px;
                 y: parent.height - 16px;
                 width: 200px;
+                close-policy: close-on-click-outside;
 
                 MenuSurface {
                     VerticalLayout {
@@ -333,7 +334,10 @@ component PlaylistPageHead inherits Rectangle {
                             { name: "duration", text: "Duration" },
                         ]: MenuRow {
                             text: (root.page.sort == choice.name ? "✓ " : "") + choice.text;
-                            activated => { Playlists.set-sort(choice.name); }
+                            activated => {
+                                Playlists.set-sort(choice.name);
+                                sort-menu.close();
+                            }
                         }
                     }
                 }

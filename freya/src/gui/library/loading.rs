@@ -41,7 +41,11 @@ impl LibraryPanel {
     /// the filter chosen goes back to All on another artist's page.
     pub(super) fn load_album_kinds(&mut self) {
         let artist = match self.level() {
-            Level::ArtistAlbums { artist } if !self.searching() => Some(artist.clone()),
+            Level::ArtistAlbums { artist } | Level::ArtistDiscography { artist }
+                if !self.searching() =>
+            {
+                Some(artist.clone())
+            }
             _ => None,
         };
         let (Some(artist), Some(db)) = (artist, self.db.clone()) else {
@@ -89,6 +93,7 @@ impl LibraryPanel {
         crate::errands::run(move || {
             ask(api.as_ref());
             let _ = done.send(());
+            crate::gui::wake();
         });
         Some(answered)
     }
@@ -147,12 +152,22 @@ impl LibraryPanel {
         });
     }
 
-    /// Reads the rows anew. A server is asked for all they need on a thread of its own, the
-    /// window not waiting for it, and they are read once its answers come.
+    /// Reads the rows anew. When all required answers are already cached in memory (e.g. going
+    /// back or revisiting a page), loads them synchronously on this frame; otherwise asks the
+    /// server on a background thread and wakes the event loop as soon as it answers.
     pub(super) fn reload(&mut self) {
         let calls = self.calls_ahead();
         let level = self.level().clone();
         let (list, searching) = (self.album_list, self.searching());
+        if self.remote.is_some()
+            && self.db.as_ref().is_some_and(|db| {
+                db.all_cached(&calls)
+                    && (searching || db.all_cached(&calls_after(db.as_ref(), &level, list)))
+            })
+        {
+            self.reload_now();
+            return;
+        }
         self.asking = self.ask_on_thread(move |api| {
             api.prefetch(&calls);
             if !searching {
@@ -207,17 +222,22 @@ impl LibraryPanel {
         let Some(db) = &self.db else {
             return;
         };
+        let place = self.place();
+        let anew = self.read_for.as_ref().is_none_or(|before| *before != place);
+        if anew {
+            self.list_filter.clear();
+        }
         match result {
-            Ok(items) => self.items = items,
+            Ok(items) => self.unfiltered_items = items,
             Err(e) => {
                 log::warn!("library: {e}");
-                self.items.clear();
+                self.unfiltered_items.clear();
             }
         }
         self.shown = self.shown_now();
         // The genres' covers, shown with them.
         if *self.level() == Level::Genres && !self.searching() {
-            let genres = self.items.iter().filter_map(|item| match item {
+            let genres = self.unfiltered_items.iter().filter_map(|item| match item {
                 Item::Genre(genre) => Some(ahead("genre_albums", &(genre.name.as_deref(),))),
                 _ => None,
             });
@@ -225,6 +245,89 @@ impl LibraryPanel {
         }
         if self.stats.is_none() {
             self.stats = Some(db.stats().map(|s| stats_text(&s)).unwrap_or_default());
+        }
+        self.apply_list_filter(true);
+        // Of something else opened, not the same search typed on: a page anew.
+        if anew {
+            self.opens += 1;
+            self.reveal_row = -1;
+        }
+        self.read_for = Some(place);
+        if let Some(album) = self.reveal_playing.take() {
+            self.reveal_row = if album { self.playing_row } else { -1 };
+            self.reveals += 1;
+        }
+        if let Some((path, start)) = self.reveal_track.take() {
+            self.reveal_row = self
+                .items
+                .iter()
+                .position(|item| {
+                    item.track().is_some_and(|t| {
+                        t.path == path && t.part.map_or(Duration::ZERO, |p| p.start) == start
+                    })
+                })
+                .map_or(-1, |row| row as i32);
+            self.reveals += 1;
+        }
+        log::debug!("library rows loaded in {:?}", started.elapsed());
+    }
+
+    /// Updates the quick client-side filter for the currently shown titled view without hitting
+    /// the server.
+    pub fn set_list_filter(&mut self, text: &str) {
+        if self.list_filter != text {
+            self.list_filter = text.to_owned();
+            self.apply_list_filter(false);
+        }
+    }
+
+    /// Whether the current view supports the quick client-side filter bar.
+    fn list_filterable(&self) -> bool {
+        !self.searching()
+            && matches!(
+                self.level(),
+                Level::Artists
+                    | Level::Albums
+                    | Level::Genres
+                    | Level::Playlists
+                    | Level::ArtistDiscography { .. }
+            )
+    }
+
+    /// Filters `unfiltered_items` into `items` according to `list_filter` and syncs all derived
+    /// skin models (`rows`, `title`, `subtitle`, `cover_order`, `letter_rows`, `playing_row`).
+    fn apply_list_filter(&mut self, reload_pages: bool) {
+        let needle = self.list_filter.trim().to_lowercase();
+        if needle.is_empty() || !self.list_filterable() {
+            self.items = self.unfiltered_items.clone();
+        } else if self.discography() {
+            // Keep each album together with its tracks when either the album or any of its tracks
+            // matches.
+            let mut kept = Vec::new();
+            let mut i = 0;
+            while i < self.unfiltered_items.len() {
+                let start = i;
+                i += 1;
+                while i < self.unfiltered_items.len()
+                    && !matches!(self.unfiltered_items[i], Item::Album(_))
+                {
+                    i += 1;
+                }
+                if self.unfiltered_items[start..i]
+                    .iter()
+                    .any(|item| self.item_matches_filter(item, &needle))
+                {
+                    kept.extend(self.unfiltered_items[start..i].iter().cloned());
+                }
+            }
+            self.items = kept;
+        } else {
+            self.items = self
+                .unfiltered_items
+                .iter()
+                .filter(|item| self.item_matches_filter(item, &needle))
+                .cloned()
+                .collect();
         }
         let (title, subtitle) = self.heading();
         self.title = title;
@@ -254,8 +357,10 @@ impl LibraryPanel {
             .enumerate()
             .map(|(i, key)| (key, i))
             .collect();
-        self.load_album_page();
-        self.load_artist_page();
+        if reload_pages {
+            self.load_album_page();
+            self.load_artist_page();
+        }
         let mut album_artist = match self.level() {
             Level::AlbumTracks { artist, .. } if !self.searching() => Some(artist.as_deref()),
             _ => None,
@@ -308,38 +413,36 @@ impl LibraryPanel {
         }
         self.rows.sync(rows);
         self.letter_rows.sync(self.letters());
-        // Of something else opened, not the same search typed on: a page anew.
-        let place = self.place();
-        let anew = self.read_for.as_ref().is_none_or(|before| *before != place);
-        if anew {
-            self.opens += 1;
-            self.reveal_row = -1;
-        }
-        self.read_for = Some(place);
         self.find_playing_row();
-        if let Some(album) = self.reveal_playing.take() {
-            self.reveal_row = if album { self.playing_row } else { -1 };
-            self.reveals += 1;
+    }
+
+    fn item_matches_filter(&self, item: &Item, needle: &str) -> bool {
+        let has = |text: &str| text.to_lowercase().contains(needle);
+        match item {
+            Item::Artist(artist) => {
+                has(&self.shown_artist(artist.name.as_deref()))
+                    || artist.name.as_deref().is_some_and(|n| has(plain_name(n)))
+            }
+            Item::Album(album) => {
+                album.name.as_deref().is_some_and(has)
+                    || has(&self.shown_artist(album.artist.as_deref()))
+                    || album.artist.as_deref().is_some_and(|a| has(plain_name(a)))
+            }
+            Item::Genre(genre) => genre.name.as_deref().is_some_and(has),
+            Item::Playlist(playlist) => has(&playlist.name),
+            Item::Track(track) => {
+                track.title.as_deref().is_some_and(has)
+                    || track.artist.as_deref().is_some_and(has)
+                    || track.album.as_deref().is_some_and(has)
+            }
         }
-        if let Some((path, start)) = self.reveal_track.take() {
-            self.reveal_row = self
-                .items
-                .iter()
-                .position(|item| {
-                    item.track().is_some_and(|t| {
-                        t.path == path && t.part.map_or(Duration::ZERO, |p| p.start) == start
-                    })
-                })
-                .map_or(-1, |row| row as i32);
-            self.reveals += 1;
-        }
-        log::debug!("library rows loaded in {:?}", started.elapsed());
     }
 
     /// The letters to jump to in the list shown, when it is in the order of its names: each
     /// with the first row it starts, or the next letter's when none does.
     pub(super) fn letters(&self) -> Vec<Value> {
         let alphabetical = !self.searching()
+            && self.list_filter.trim().is_empty()
             && match self.level() {
                 Level::Artists => self.artist_order == ArtistOrder::Name,
                 Level::Albums | Level::Genres => true,
@@ -419,6 +522,13 @@ impl LibraryPanel {
                     ]);
                 }
             }
+            Level::ArtistDiscography { artist } => {
+                let artist = artist.as_deref();
+                calls.extend([
+                    ahead("albums", &(artist,)),
+                    ahead("album_kinds", &(artist,)),
+                ]);
+            }
             Level::GenreAlbums { genre } => {
                 calls.push(ahead("genre_albums", &(genre.as_deref(),)));
                 if let Some(name) = genre {
@@ -432,6 +542,7 @@ impl LibraryPanel {
             Level::AlbumTracks { artist, album } => calls.extend([
                 ahead("album_tracks", &(artist.as_deref(), album.as_deref())),
                 ahead("album_plays", &(artist.as_deref(), album.as_deref())),
+                ahead("albums", &(artist.as_deref(),)),
             ]),
         }
         calls
@@ -453,7 +564,7 @@ impl LibraryPanel {
             Level::Albums => albums(db.albums_by(self.albums_order)?),
             Level::Genres => db.genres()?.into_iter().map(Item::Genre).collect(),
             Level::Playlists => self.playlist_items(),
-            Level::ArtistAlbums { artist } => {
+            Level::ArtistAlbums { artist } | Level::ArtistDiscography { artist } => {
                 let mut list = db.albums(artist.as_deref())?;
                 list.retain(|album| self.album_filter.admits(self.album_kind(album)));
                 self.album_sort.sort(&mut list);
@@ -513,14 +624,27 @@ impl LibraryPanel {
             count(albums, "album"),
             count(album_tracks as usize, "track")
         );
+        let filtered = !self.list_filter.trim().is_empty() && self.list_filterable();
+        let total = self.unfiltered_items.len();
+        let of_total = |noun: &str| {
+            if filtered {
+                format!("{n} of {}", count(total, noun))
+            } else {
+                count(n, noun)
+            }
+        };
         match self.level() {
-            Level::Artists => ("Artists".to_owned(), count(n, "artist")),
-            Level::Albums => ("Albums".to_owned(), count(n, "album")),
-            Level::Genres => ("Genres".to_owned(), count(n, "genre")),
-            Level::Playlists => ("Playlists".to_owned(), count(n, "playlist")),
+            Level::Artists => ("Artists".to_owned(), of_total("artist")),
+            Level::Albums => ("Albums".to_owned(), of_total("album")),
+            Level::Genres => ("Genres".to_owned(), of_total("genre")),
+            Level::Playlists => ("Playlists".to_owned(), of_total("playlist")),
             Level::ArtistAlbums { artist } => {
                 (self.shown_artist(artist.as_deref()), albums_and_tracks)
             }
+            Level::ArtistDiscography { artist } => (
+                self.shown_artist(artist.as_deref()),
+                format!("Discography · {albums_and_tracks}"),
+            ),
             Level::GenreAlbums { genre } => (genre_name(genre.as_deref()), albums_and_tracks),
             Level::AlbumTracks { artist, album } => {
                 let tracks: Vec<&Track> = self.items.iter().filter_map(Item::track).collect();

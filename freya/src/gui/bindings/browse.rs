@@ -14,6 +14,15 @@ pub(super) fn bind(b: &Binder) {
     );
     b.bind(
         "Library",
+        "set-list-filter",
+        Box::new(|app, args| {
+            if let Some(Value::String(text)) = args.first() {
+                app.library.set_list_filter(text);
+            }
+        }),
+    );
+    b.bind(
+        "Library",
         "activate",
         Box::new(|app, args| {
             if let Some((tracks, start)) = app.library.activate(index(args, 0)) {
@@ -144,6 +153,16 @@ pub(super) fn bind(b: &Binder) {
         "Library",
         "open-album-artist",
         Box::new(|app, _| app.library.open_album_artist()),
+    );
+    b.bind(
+        "Library",
+        "open-more-album",
+        Box::new(|app, args| app.library.open_more_album(index(args, 0))),
+    );
+    b.bind(
+        "Library",
+        "open-discography",
+        Box::new(|app, _| app.library.open_discography()),
     );
     for (callback, album) in [("open-playing-artist", false), ("open-playing-album", true)] {
         b.bind(

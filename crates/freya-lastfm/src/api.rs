@@ -302,10 +302,6 @@ fn tag_info(answer: &Value) -> ArtistInfo {
 /// Last.fm's biography HTML as plain text: without its tags and its "Read more on Last.fm"
 /// link, entities decoded, and paragraphs kept.
 fn plain_text(html: &str) -> String {
-    let html = match html.find("<a href=\"https://www.last.fm") {
-        Some(link) => &html[..link],
-        None => html,
-    };
     let mut text = String::new();
     let mut in_tag = false;
     for c in html.chars() {
@@ -322,12 +318,7 @@ fn plain_text(html: &str) -> String {
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&amp;", "&");
-    let paragraphs: Vec<&str> = text
-        .split("\n\n")
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .collect();
-    paragraphs.join("\n\n")
+    freya_protocol::clean_lastfm_text(&text)
 }
 
 /// Last.fm's signature: every parameter but `format` and `callback`, sorted by name, each
@@ -401,6 +392,31 @@ mod tests {
         // One tag alone is an object, not a list.
         let one = serde_json::json!({ "artist": { "tags": { "tag": { "name": "folk" } } } });
         assert_eq!(artist_info(&one).tags, ["folk"]);
+    }
+
+    #[test]
+    fn drops_http_read_more_stub_from_tag_wiki() {
+        let empty = serde_json::json!({ "tag": {
+            "name": "dark minimal techno",
+            "wiki": {
+                "summary": " <a href=\"http://www.last.fm/tag/dark+minimal+techno\">Read more on Last.fm</a>.",
+                "content": ""
+            }
+        }});
+        let info = tag_info(&empty);
+        assert_eq!(info.summary, "");
+        assert_eq!(info.biography, "");
+
+        let with_text = serde_json::json!({ "tag": {
+            "name": "minimal techno",
+            "wiki": {
+                "summary": "Minimal techno is a subgenre of <a href=\"http://www.last.fm/tag/techno\">techno</a>. <a href=\"http://www.last.fm/tag/minimal+techno\">Read more on Last.fm</a>.",
+                "content": "Minimal techno is a subgenre of techno.\n\n <a href=\"http://www.last.fm/tag/minimal+techno\">Read more on Last.fm</a>. User-contributed text"
+            }
+        }});
+        let info = tag_info(&with_text);
+        assert_eq!(info.summary, "Minimal techno is a subgenre of techno.");
+        assert_eq!(info.biography, "Minimal techno is a subgenre of techno.");
     }
 
     #[test]

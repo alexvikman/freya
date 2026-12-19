@@ -1169,6 +1169,7 @@ skin_api! {
         Library."subtitle" => set_subtitle, get_subtitle;
         Library."can-go-back" => set_can_go_back, get_can_go_back;
         Library."query" => set_query, get_query;
+        Library."list-filter" => set_list_filter, get_list_filter;
         Library."folders" => set_folders, get_folders;
         Library."folders-draft" => set_folders_draft, get_folders_draft;
         Library."album-options" => set_album_options, get_album_options;
@@ -1184,6 +1185,7 @@ skin_api! {
         Library."artist-options" => set_artist_options, get_artist_options;
         Library."artist-page" => set_artist_page, get_artist_page;
         Library."popular" => set_popular, get_popular;
+        Library."more-by-artist" => set_more_by_artist, get_more_by_artist;
         Library."artist-bios-online" => set_artist_bios_online, get_artist_bios_online;
         Library."artist-wikipedia-online" => set_artist_wikipedia_online, get_artist_wikipedia_online;
         Library."album-kinds-online" => set_album_kinds_online, get_album_kinds_online;
@@ -1262,6 +1264,9 @@ skin_api! {
         App."autoscroll" => set_autoscroll, get_autoscroll;
         App."autoscroll-x" => set_autoscroll_x, get_autoscroll_x;
         App."autoscroll-y" => set_autoscroll_y, get_autoscroll_y;
+        App."click-count" => set_click_count, get_click_count;
+        App."click-x" => set_click_x, get_click_x;
+        App."click-y" => set_click_y, get_click_y;
         App."activities" => set_activities, get_activities;
         App."log" => set_log, get_log;
         App."log-level" => set_log_level, get_log_level;
@@ -1471,11 +1476,14 @@ skin_api! {
         Library."toggle-album-favorite" => on_toggle_album_favorite, invoke_toggle_album_favorite();
         Library."show-album-cover" => on_show_album_cover, invoke_show_album_cover();
         Library."set-search-filter" => on_set_search_filter, invoke_set_search_filter(filter: SharedString);
+        Library."set-list-filter" => on_set_list_filter, invoke_set_list_filter(text: SharedString);
         Library."suggest" => on_suggest, invoke_suggest(text: SharedString);
         Library."open-suggestion" => on_open_suggestion, invoke_open_suggestion(index: i32);
         Library."set-scan-every-hours" => on_set_scan_every_hours, invoke_set_scan_every_hours(hours: i32);
         Library."set-scan-at-start" => on_set_scan_at_start, invoke_set_scan_at_start(scan: bool);
         Library."open-album-artist" => on_open_album_artist, invoke_open_album_artist();
+        Library."open-more-album" => on_open_more_album, invoke_open_more_album(index: i32);
+        Library."open-discography" => on_open_discography, invoke_open_discography();
         Library."open-playing-artist" => on_open_playing_artist, invoke_open_playing_artist();
         Library."open-playing-album" => on_open_playing_album, invoke_open_playing_album();
         Library."set-album-view" => on_set_album_view, invoke_set_album_view(view: SharedString);

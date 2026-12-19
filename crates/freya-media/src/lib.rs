@@ -30,6 +30,24 @@ pub fn decode_picture(bytes: &[u8]) -> image::ImageResult<image::DynamicImage> {
     reader.decode()
 }
 
+/// Crops `picture` into a `size × size` square framed for portraits: horizontally centered on
+/// landscape images, and top-aligned on tall portrait images so heads and faces are not clipped.
+pub fn crop_portrait(
+    picture: &image::DynamicImage,
+    size: u32,
+    filter: image::imageops::FilterType,
+) -> image::DynamicImage {
+    let (w, h) = (picture.width(), picture.height());
+    if w == 0 || h == 0 {
+        return picture.resize_exact(size, size, filter);
+    }
+    let side = w.min(h);
+    let x = (w - side) / 2;
+    picture
+        .crop_imm(x, 0, side, side)
+        .resize_exact(size, size, filter)
+}
+
 /// The most pixels a picture has: a cover scanned at 6,000 by 6,000 fits. The bound on what
 /// decoding gives does not count what a decoder sets aside for itself while it works, which
 /// for a JPEG is twice the picture again; this bounds both.
@@ -117,6 +135,46 @@ fn picture_limits() -> image::Limits {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crop_portrait_keeps_top_of_tall_images_and_center_of_wide_images() {
+        // Tall portrait: top half red, bottom half blue -> square crop must be all red.
+        let mut tall = image::RgbImage::new(20, 40);
+        for (x, y, p) in tall.enumerate_pixels_mut() {
+            let _ = x;
+            *p = if y < 20 {
+                image::Rgb([220, 20, 20])
+            } else {
+                image::Rgb([20, 20, 220])
+            };
+        }
+        let cropped = crop_portrait(
+            &image::DynamicImage::ImageRgb8(tall),
+            10,
+            image::imageops::FilterType::Nearest,
+        )
+        .to_rgb8();
+        assert_eq!(cropped.dimensions(), (10, 10));
+        assert_eq!(cropped.get_pixel(5, 5), &image::Rgb([220, 20, 20]));
+
+        // Wide landscape: left/right blue, middle square green -> crop must be all green.
+        let mut wide = image::RgbImage::new(40, 20);
+        for (x, _y, p) in wide.enumerate_pixels_mut() {
+            *p = if (10..30).contains(&x) {
+                image::Rgb([20, 220, 20])
+            } else {
+                image::Rgb([20, 20, 220])
+            };
+        }
+        let cropped = crop_portrait(
+            &image::DynamicImage::ImageRgb8(wide),
+            10,
+            image::imageops::FilterType::Nearest,
+        )
+        .to_rgb8();
+        assert_eq!(cropped.dimensions(), (10, 10));
+        assert_eq!(cropped.get_pixel(5, 5), &image::Rgb([20, 220, 20]));
+    }
 
     #[test]
     fn only_pictures_within_bounds_have_dimensions() {

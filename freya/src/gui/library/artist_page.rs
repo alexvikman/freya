@@ -43,13 +43,12 @@ pub(super) const ROUND_PICTURE: u32 = 480;
 pub(super) fn round_picture(
     picture: &image::DynamicImage,
 ) -> slint::SharedPixelBuffer<slint::Rgba8Pixel> {
-    let square = picture
-        .resize_to_fill(
-            ROUND_PICTURE,
-            ROUND_PICTURE,
-            image::imageops::FilterType::Lanczos3,
-        )
-        .to_rgba8();
+    let square = freya_media::crop_portrait(
+        picture,
+        ROUND_PICTURE,
+        image::imageops::FilterType::Lanczos3,
+    )
+    .to_rgba8();
     let mut pixels =
         slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(ROUND_PICTURE, ROUND_PICTURE);
     let radius = ROUND_PICTURE as f32 / 2.0;
@@ -103,9 +102,9 @@ pub(super) type MadePage = (String, PagePictures);
 /// How many pages' pictures are kept made, to show at once when a page opens again.
 const RECENT_PAGES: usize = 8;
 
-/// How long a page opened waits for its pictures before it shows without them: shown with
-/// the rest, rather than a moment after it.
-const PAGE_WAIT: Duration = Duration::from_millis(150);
+/// How long a page opened waits for its pictures before it shows without them: one frame so
+/// fast cached pictures arrive with zero flash, while heavier ones wake the UI as soon as ready.
+const PAGE_WAIT: Duration = Duration::from_millis(16);
 
 /// The pictures made for the pages shown last, by the files they were made from.
 #[derive(Default)]
@@ -280,6 +279,7 @@ impl LibraryPanel {
             .name("freya-page-pictures".into())
             .spawn(move || {
                 let _ = made.send((key, PagePictures::make(&files)));
+                crate::gui::wake();
             });
         if let Err(e) = started {
             log::warn!("could not make the page's pictures: {e}");
@@ -407,7 +407,15 @@ impl LibraryPanel {
             .unwrap_or_default();
         match (article, info) {
             (Some(article), _) => (article.summary, article.biography, tags, "Wikipedia".into()),
-            (None, Some(info)) => (info.summary, info.biography, tags, "Last.fm".into()),
+            (None, Some(info)) => {
+                let summary = freya_protocol::clean_lastfm_text(&info.summary);
+                let biography = freya_protocol::clean_lastfm_text(&info.biography);
+                if summary.is_empty() {
+                    (String::new(), String::new(), tags, String::new())
+                } else {
+                    (summary, biography, tags, "Last.fm".into())
+                }
+            }
             (None, None) => Default::default(),
         }
     }

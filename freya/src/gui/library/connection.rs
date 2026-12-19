@@ -8,6 +8,11 @@ impl LibraryPanel {
     pub fn attach(&mut self, ui: &SkinWindow) {
         let _ = ui.set_global_property("Library", "rows", self.rows.model_value());
         let _ = ui.set_global_property("Library", "popular", self.popular_rows.model_value());
+        let _ = ui.set_global_property(
+            "Library",
+            "more-by-artist",
+            self.more_by_artist_rows.model_value(),
+        );
         let _ = ui.set_global_property("Library", "letters", self.letter_rows.model_value());
         let _ = ui.set_global_property(
             "Library",
@@ -283,7 +288,8 @@ impl LibraryPanel {
             let mut thumbnails = Thumbnails::new(
                 covers,
                 Arc::new(move |checksum| source.picture(checksum).ok().flatten()),
-            );
+            )
+            .with_wake(Arc::new(crate::gui::wake));
             // A server makes the covers small, so they are fetched so.
             if self.remote.is_some() {
                 let source = Arc::clone(&api);
@@ -331,7 +337,7 @@ pub(super) fn calls_after(
             .iter()
             .map(|genre| ahead("genre_albums", &(genre.name.as_deref(),)))
             .collect(),
-        Level::ArtistAlbums { artist } if album_list => api
+        Level::ArtistAlbums { artist } | Level::ArtistDiscography { artist } if album_list => api
             .albums(artist.as_deref())
             .unwrap_or_default()
             .iter()

@@ -558,6 +558,10 @@ pub trait Transport: Send + Sync {
     fn events(&self) -> ApiResult<Receiver<ServiceEvent>>;
     /// Asks for the answers to `calls` all at once, as [`LibraryApi::prefetch`].
     fn prefetch(&self, _calls: &[(&str, Vec<u8>)]) {}
+    /// Whether every call in `calls` already has a current cached answer in memory.
+    fn all_cached(&self, _calls: &[(&str, Vec<u8>)]) -> bool {
+        false
+    }
 }
 
 /// The most calls asked for at once.
@@ -654,11 +658,21 @@ pub trait LibraryApi: LibraryData + LibraryPictures {
     /// arguments as [`args`] makes them, all at once, so the calls made next are answered
     /// without asking. A library in this process has them at hand already.
     fn prefetch(&self, _calls: &[(&str, Vec<u8>)]) {}
+
+    /// Whether every call in `calls` already has a current cached answer in memory, so reading
+    /// them requires no network round-trip.
+    fn all_cached(&self, _calls: &[(&str, Vec<u8>)]) -> bool {
+        true
+    }
 }
 
 impl<T: Transport> LibraryApi for Remote<T> {
     fn prefetch(&self, calls: &[(&str, Vec<u8>)]) {
         self.0.prefetch(calls);
+    }
+
+    fn all_cached(&self, calls: &[(&str, Vec<u8>)]) -> bool {
+        self.0.all_cached(calls)
     }
 }
 

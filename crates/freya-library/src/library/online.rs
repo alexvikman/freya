@@ -170,11 +170,13 @@ impl Library {
                 "SELECT summary, biography, tags, url, asked FROM artist_info WHERE artist = ?1",
             )?
             .query_row([artist], |row| {
+                let summary: String = row.get(0)?;
+                let biography: String = row.get(1)?;
                 let tags: String = row.get(2)?;
                 Ok(Asked {
                     answer: ArtistText {
-                        summary: row.get(0)?,
-                        biography: row.get(1)?,
+                        summary: freya_protocol::clean_lastfm_text(&summary),
+                        biography: freya_protocol::clean_lastfm_text(&biography),
                         tags: serde_json::from_str(&tags).unwrap_or_default(),
                         url: row.get(3)?,
                     },

@@ -146,10 +146,10 @@ fn picture(mbid: &str, key: &str) -> Result<Option<SharedPixelBuffer<Rgba8Pixel>
     // fanart.tv keeps a small copy of each picture beside it.
     let small = url.replacen("/fanart/", "/preview/", 1);
     let bytes = artist_image::download(&small).or_else(|_| artist_image::download(url))?;
-    let picture = crate::gui::decode_picture(&bytes)
-        .map_err(|e| e.to_string())?
-        .resize_to_fill(PICTURE, PICTURE, image::imageops::FilterType::Triangle)
-        .to_rgba8();
+    let decoded = crate::gui::decode_picture(&bytes).map_err(|e| e.to_string())?;
+    let picture =
+        freya_media::crop_portrait(&decoded, PICTURE, image::imageops::FilterType::Triangle)
+            .to_rgba8();
     Ok(Some(SharedPixelBuffer::clone_from_slice(
         picture.as_raw(),
         picture.width(),

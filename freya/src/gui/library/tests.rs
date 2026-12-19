@@ -1137,3 +1137,201 @@ fn an_albums_cover_is_chosen_kept_and_given_back() {
     assert!(chosen(&panel).is_none_or(|cover| !cover.chosen));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cached_navigation_reloads_immediately_and_cold_wakes_ui() {
+    let dir = std::env::temp_dir().join(format!("freya-nav-perf-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/freya-decode/tests/fixtures");
+    for name in ["sine.flac", "sine.ogg", "sine.mp3"] {
+        std::fs::copy(fixtures.join(name), dir.join(name)).unwrap();
+    }
+    let mut db = Library::open(&dir.join("library.db")).unwrap();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    freya_library::library::scan(&mut db, std::slice::from_ref(&dir), &cancel, |_| {}).unwrap();
+    let served = freya_server::Served {
+        library: local(db, None),
+        server: None,
+        accounts: None,
+        certificate: None,
+        callback_port: freya_protocol::CALLBACK_PORT,
+        updates: None,
+    };
+    let server =
+        freya_server::http::Server::start("127.0.0.1:0", freya_server::handler(served)).unwrap();
+    let remote = freya_client::connect(&format!("http://{}", server.address()), None, None);
+    let mut panel = LibraryPanel::new(None, None);
+    panel.remote = Some(Arc::clone(&remote));
+    panel.open(remote);
+
+    let wait_poll = |panel: &mut LibraryPanel| -> Duration {
+        let t0 = Instant::now();
+        while panel.asking.is_some()
+            || panel.asking_pictures.is_some()
+            || panel.asking_playing.is_some()
+        {
+            assert!(t0.elapsed() < Duration::from_secs(10), "no answer");
+            std::thread::sleep(Duration::from_millis(1));
+            panel.poll();
+        }
+        t0.elapsed()
+    };
+    wait_poll(&mut panel);
+
+    // Initial open already loaded Artists, so clicking an artist is cold (goes off-thread and
+    // wakes the event loop as soon as it answers).
+    assert!(!panel.items.is_empty());
+    let wakes_before = crate::gui::wake_count();
+    panel.activate(0);
+    assert!(
+        panel.asking.is_some(),
+        "cold artist page fetches off-thread"
+    );
+    let _ = wait_poll(&mut panel);
+    assert!(
+        crate::gui::wake_count() > wakes_before,
+        "cold fetch must wake the UI event loop instead of waiting for IDLE_TICK"
+    );
+    assert!(!panel.items.is_empty());
+
+    // Warm navigation (Back and revisiting the same artist) completes synchronously on the
+    // click frame with zero background hop and zero IDLE_TICK delay.
+    panel.back();
+    assert!(
+        panel.asking.is_none(),
+        "warm Back navigation should complete synchronously from cache"
+    );
+
+    panel.activate(0);
+    assert!(
+        panel.asking.is_none(),
+        "warm artist click should complete synchronously from cache"
+    );
+
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn album_page_lists_more_by_artist_and_opens_discography() {
+    let dir = std::env::temp_dir().join(format!("freya-discog-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/freya-decode/tests/fixtures");
+    for name in ["sine.flac", "sine.ogg", "sine.mp3"] {
+        std::fs::copy(fixtures.join(name), dir.join(name)).unwrap();
+    }
+    let mut db = Library::open_in_memory().unwrap();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    freya_library::library::scan(&mut db, std::slice::from_ref(&dir), &cancel, |_| {}).unwrap();
+    let mut panel = LibraryPanel::new(None, None);
+    panel.open(local(db, None));
+
+    // Open an artist page, then jump to their dedicated discography via "Show all".
+    panel.show("artists");
+    let artist = match panel.items.first() {
+        Some(Item::Artist(a)) => a.name.clone(),
+        _ => panic!("expected artist"),
+    };
+    panel.activate(0);
+    assert!(matches!(panel.level(), Level::ArtistAlbums { .. }));
+    assert!(panel.artist_page.is_some());
+
+    panel.open_discography();
+    assert_eq!(
+        *panel.level(),
+        Level::ArtistDiscography {
+            artist: artist.clone()
+        }
+    );
+    assert!(
+        panel.artist_page.is_none(),
+        "dedicated discography view omits the artist header"
+    );
+    assert!(panel.shown.album_options);
+    assert!(panel.subtitle.starts_with("Discography · "));
+
+    // Clicking the artist name in Discography returns to the Artist page.
+    panel.open_album_artist();
+    assert_eq!(
+        *panel.level(),
+        Level::ArtistAlbums {
+            artist: artist.clone()
+        }
+    );
+
+    // From an album page, "See discography" opens the same dedicated Discography view.
+    let album_name = match panel.items.first() {
+        Some(Item::Album(a)) => a.name.clone(),
+        _ => panic!("expected album"),
+    };
+    panel.activate(0);
+    assert_eq!(
+        *panel.level(),
+        Level::AlbumTracks {
+            artist: artist.clone(),
+            album: album_name.clone(),
+        }
+    );
+    // Current album is excluded from "More by Artist".
+    assert!(panel.more_albums.iter().all(|a| a.name != album_name));
+
+    panel.open_discography();
+    assert_eq!(*panel.level(), Level::ArtistDiscography { artist });
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn list_filter_narrows_view_in_memory_and_resets_on_navigation() {
+    let dir = std::env::temp_dir().join(format!("freya-list-filter-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/freya-decode/tests/fixtures");
+    for name in ["sine.flac", "sine.ogg", "sine.mp3"] {
+        std::fs::copy(fixtures.join(name), dir.join(name)).unwrap();
+    }
+    let mut db = Library::open_in_memory().unwrap();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    freya_library::library::scan(&mut db, std::slice::from_ref(&dir), &cancel, |_| {}).unwrap();
+    let mut panel = LibraryPanel::new(None, None);
+    panel.open(local(db, None));
+
+    panel.show("artists");
+    let total = panel.items.len();
+    assert!(total >= 2);
+    let first_name = match &panel.items[0] {
+        Item::Artist(a) => panel.shown_artist(a.name.as_deref()),
+        _ => panic!("expected artist"),
+    };
+
+    // Filtering narrows items in place and updates subtitle with "X of Y".
+    panel.set_list_filter(&first_name);
+    assert_eq!(panel.items.len(), 1);
+    assert!(
+        panel.subtitle.contains(" of "),
+        "subtitle={}",
+        panel.subtitle
+    );
+
+    // Non-matching filter empties the view cleanly.
+    panel.set_list_filter("zzzz-no-match");
+    assert!(panel.items.is_empty());
+
+    // Clearing restores all items.
+    panel.set_list_filter("");
+    assert_eq!(panel.items.len(), total);
+
+    // Navigating to another section resets an active filter automatically.
+    panel.set_list_filter(&first_name);
+    assert_eq!(panel.items.len(), 1);
+    panel.show("albums");
+    assert_eq!(panel.list_filter, "");
+    assert!(!panel.items.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

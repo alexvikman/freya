@@ -76,6 +76,7 @@ impl Playlists {
             .name("freya-playlists-reload".into())
             .spawn(move || {
                 let _ = tx.send((generation, server.playlists()));
+                crate::gui::wake();
             })
             .ok();
     }

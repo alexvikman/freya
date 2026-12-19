@@ -1439,6 +1439,14 @@ impl Transport for Http {
         }
     }
 
+    fn all_cached(&self, calls: &[(&str, Vec<u8>)]) -> bool {
+        let kept = self.kept_answers();
+        calls.iter().all(|(method, args)| {
+            kept.current(&((*method).to_owned(), args.clone()))
+                .is_some()
+        })
+    }
+
     fn events(&self) -> ApiResult<Receiver<ServiceEvent>> {
         let (tell, events) = channel();
         // Opened now, so a server that is not there is told now.

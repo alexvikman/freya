@@ -355,6 +355,9 @@ export global Library {
     /// Their most played tracks, numbered 1 up, with `plays` and an album's `cover`; empty
     /// for an artist whose music was not played.
     in property <[LibraryRow]> popular;
+    /// Other albums by the shown album's artist (excluding the album itself), newest first;
+    /// empty elsewhere or when the artist has no other albums.
+    in property <[LibraryRow]> more-by-artist;
     /// Whether a scan asks Last.fm what it says of artists who lack it, telling it their
     /// names; their pages show what was kept. Kept between runs.
     in property <bool> artist-bios-online: true;
@@ -425,6 +428,10 @@ export global Library {
     /// The search text. Bind a text field to it (`text <=> Library.query`) and call `search`
     /// when it is edited; Freya clears it when the search ends.
     in-out property <string> query;
+    /// Quick client-side filter for the currently shown list/grid (Artists, Albums, Genres,
+    /// Playlists, or Discography); cleared automatically when navigating to another page.
+    in property <string> list-filter;
+    callback set-list-filter(string);
     /// The music folders the library is made from.
     in property <[string]> folders;
     /// True while Freya reads the folders.
@@ -513,8 +520,12 @@ export global Library {
     pure callback cover(string, int) -> image;
     /// Play every row shown in shuffled order, from a random one, with shuffle turned on.
     callback shuffle-all();
-    /// Open the artist of the album shown (`album-page.artist`).
+    /// Open the artist of the album shown (`album-page.artist`) or discography shown.
     callback open-album-artist();
+    /// Open the `index`th album from `more-by-artist` on the shown album's page.
+    callback open-more-album(int);
+    /// Open the dedicated discography view for the shown artist or album's artist.
+    callback open-discography();
     /// Show the library at the artist of the track playing, or at its album with its row
     /// revealed (`reveal-row`). Freya sets `App.view` to "library".
     callback open-playing-artist();
@@ -1211,6 +1222,11 @@ export global App {
     in property <bool> autoscroll;
     in property <length> autoscroll-x;
     in property <length> autoscroll-y;
+    /// Bumped on every primary mouse press in the window with its logical position, so focused
+    /// search inputs drop focus when the user clicks anywhere outside them.
+    in property <int> click-count;
+    in property <length> click-x;
+    in property <length> click-y;
     /// Whether the skin shows its equalizer; kept between runs.
     in property <bool> equalizer-visible;
     /// To draw into the window's title bar, set this to the height of the skin's top bar, e.g.

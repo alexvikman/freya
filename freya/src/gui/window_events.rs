@@ -1,9 +1,8 @@
-//! Window events Slint does not pass on: files dragged onto the window, whether a window can
-//! be seen and has focus, and the app being quit; and scrolling by the middle button, which
+//! Window events Slint does not pass on: whether a window can be seen and has focus,
+//! back/forward mouse buttons, and the app being quit; and scrolling by the middle button, which
 //! Slint is not given. They are taken from winit directly.
 
-use std::cell::RefCell;
-use std::path::PathBuf;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use slint::winit_030::winit::event::{ElementState, MouseButton, WindowEvent as WinitEvent};
@@ -13,17 +12,16 @@ use slint::winit_030::{CustomApplicationHandler, EventResult};
 
 use super::autoscroll::Autoscroll;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum WindowEvent {
-    /// Files are being dragged over a window (`true`) or left it (`false`).
-    FileHover(bool),
-    FileDropped(PathBuf),
     /// A window became hidden (`true`): covered by other windows, minimized, or on another
     /// desktop. Not every system reports this.
     Occluded(WindowId, bool),
     Focused(WindowId, bool),
     /// The mouse's back (`false`) or forward (`true`) button.
     Navigate(bool),
+    /// Primary mouse press at logical window coordinates `(x, y)`.
+    Click(WindowId, f32, f32),
 }
 
 /// What to do when the app quits.
@@ -39,6 +37,8 @@ pub struct WindowEvents {
     on_exit: Rc<RefCell<Option<ExitAction>>>,
     /// Handles the queue at once, for events that should not wait for the next tick.
     wake: Rc<RefCell<Option<WakeAction>>>,
+    /// Last pointer position in logical pixels, for `Click`.
+    cursor: Rc<Cell<(f32, f32)>>,
     autoscroll: Autoscroll,
 }
 
@@ -88,14 +88,24 @@ impl CustomApplicationHandler for Handler {
         }
         let mut queue = self.0.queue.borrow_mut();
         match event {
-            WinitEvent::HoveredFile(_) => queue.push(WindowEvent::FileHover(true)),
-            WinitEvent::HoveredFileCancelled => queue.push(WindowEvent::FileHover(false)),
-            WinitEvent::DroppedFile(path) => {
-                queue.push(WindowEvent::FileHover(false));
-                queue.push(WindowEvent::FileDropped(path.clone()));
+            WinitEvent::CursorMoved { position, .. } => {
+                self.0
+                    .cursor
+                    .set((position.x as f32 / scale, position.y as f32 / scale));
             }
             WinitEvent::Occluded(hidden) => queue.push(WindowEvent::Occluded(window_id, *hidden)),
             WinitEvent::Focused(focused) => queue.push(WindowEvent::Focused(window_id, *focused)),
+            WinitEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                let (x, y) = self.0.cursor.get();
+                queue.push(WindowEvent::Click(window_id, x, y));
+                if let Some(wake) = self.0.wake.borrow().clone() {
+                    slint::Timer::single_shot(std::time::Duration::ZERO, move || wake());
+                }
+            }
             WinitEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: button @ (MouseButton::Back | MouseButton::Forward),

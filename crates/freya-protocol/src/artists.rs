@@ -152,6 +152,23 @@ pub struct ArtistText {
     pub url: String,
 }
 
+/// Drops Last.fm's trailing "Read more on Last.fm" link text and license notice, trimming
+/// whitespace. Used both when parsing Last.fm responses and when reading previously stored rows
+/// where an `http://` link slipped through.
+pub fn clean_lastfm_text(text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let trimmed = match lower.find("read more on last.fm") {
+        Some(pos) => &text[..pos],
+        None => text,
+    };
+    let paragraphs: Vec<&str> = trimmed
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    paragraphs.join("\n\n")
+}
+
 /// Between an artist's name and the MusicBrainz id in the name of an artist split off.
 const SPLIT: char = '\u{1f}';
 

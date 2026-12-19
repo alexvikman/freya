@@ -135,6 +135,7 @@ impl Directory {
                     Ok((status, shelves, tags))
                 });
                 let _ = answers.send(Answer::Home(home));
+                crate::gui::wake();
             })
             .ok();
         if self.is_searching() {
@@ -259,6 +260,7 @@ impl Directory {
                         {
                             break;
                         }
+                        crate::gui::wake();
                     }
                 })
                 .ok();

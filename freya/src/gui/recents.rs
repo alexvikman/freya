@@ -186,6 +186,7 @@ impl Recents {
             let ask = move || {
                 let read = Read::ask(api.as_ref(), SystemTime::now());
                 *answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(read);
+                crate::gui::wake();
             };
             if on_network {
                 crate::errands::run(ask);

@@ -873,6 +873,16 @@ pub fn fill_library_album(ui: &ComponentInstance) {
         ),
     ]);
     let _ = ui.set_global_property("Library", "album-page", Value::Struct(page));
+    let more = [
+        ("The Mantle", "2002 · 9 tracks"),
+        ("Ashes Against the Grain", "2006 · 8 tracks"),
+        ("Marrow of the Spirit", "2010 · 6 tracks"),
+        ("The Serpent & the Sphere", "2014 · 9 tracks"),
+    ]
+    .into_iter()
+    .map(|(title, detail)| library_row("album", title, detail, "Agalloch", "", ""))
+    .collect();
+    let _ = ui.set_global_property("Library", "more-by-artist", model(more));
 }
 
 /// An artist's page with the compilations chosen, of which they have none.

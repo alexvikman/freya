@@ -1,6 +1,6 @@
 // Settings view: Appearance, Audio, Streaming, Visualizer, Library, Server, and Account tabs.
 
-import { Visualizer, Library, App, LastFm, Server } from "@freya/v1.slint";
+import { Visualizer, Library, App, Updates, LastFm, Server } from "@freya/v1.slint";
 import { ScrollView } from "std-widgets.slint";
 import { Page, Theme, Icons } from "theme.slint";
 import { Icon, MenuRow, TextButton, Toggle, MenuHeading, MenuSurface, MenuDivider, FormField, PageTab, SegmentedTrack, SegmentButton, ConfirmButton } from "controls.slint";
@@ -249,6 +249,8 @@ export component SettingsView inherits Rectangle {
     callback find-servers();
     /// Open the dialog showing Freya Server update notes and progress.
     callback show-server-update();
+    /// Open the dialog showing Freya client update notes and install progress.
+    callback show-update();
     /// Open the dialog for backing up the server, or for restoring a backup; or the folder
     /// browser for exporting ("export") or importing ("import") what the users made.
     callback back-up();
@@ -523,6 +525,76 @@ export component SettingsView inherits Rectangle {
                                 selected: Visualizer.fps == 60;
                                 clicked => { Visualizer.set-fps(60); }
                             }
+                        }
+                    }
+                }
+            }
+
+            if root.tab == "general": SettingsSection {
+                title: "Updates";
+
+                SettingsRow {
+                    label: Updates.state == "available" ? "Freya " + Updates.version + " is available"
+                        : "Freya " + Updates.current-version;
+                    detail: Updates.state == "checking" ? "Checking for updates…"
+                        : Updates.state == "up-to-date" ? "Up to date."
+                        : Updates.state == "available"
+                            ? (Updates.can-install ? "Version " + Updates.version + " is ready to install."
+                                : "Version " + Updates.version + " is available to download.")
+                        : Updates.state == "downloading" ? "Downloading " + Updates.version + "… " + round(Updates.progress * 100) + "%"
+                        : Updates.state == "installed" ? "Restarting into " + Updates.version + "…"
+                        : Updates.state == "failed" ? Updates.error
+                        : "Check for newer versions of Freya.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        if Updates.state == "available": TextButton {
+                            text: Updates.can-install ? "Update…" : "Download…";
+                            primary: true;
+                            clicked => { root.show-update(); }
+                        }
+                        if Updates.state == "downloading" || Updates.state == "installed": TextButton {
+                            text: "Details…";
+                            clicked => { root.show-update(); }
+                        }
+                        if Updates.state != "available" && Updates.state != "downloading" && Updates.state != "installed": TextButton {
+                            text: Updates.state == "checking" ? "Checking…" : "Check for Updates";
+                            clicked => { Updates.check(); }
+                        }
+                    }
+                }
+                if Updates.state == "downloading" || Updates.state == "installed": Rectangle {
+                    height: 16px;
+
+                    Rectangle {
+                        x: 16px;
+                        y: 0px;
+                        width: parent.width - 32px;
+                        height: 4px;
+                        border-radius: 2px;
+                        background: Theme.track;
+
+                        Rectangle {
+                            x: 0;
+                            width: parent.width * (Updates.state == "downloading" ? max(0.04, min(1, Updates.progress)) : 1);
+                            border-radius: 2px;
+                            background: Theme.accent;
+                        }
+                    }
+                }
+                SettingsRow {
+                    divided: true;
+                    label: "Check for updates automatically";
+                    detail: "Checks daily and installs only when you confirm.";
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        Toggle {
+                            label: "Check for updates automatically";
+                            checked: Updates.check-automatically;
+                            toggled => { Updates.set-check-automatically(!Updates.check-automatically); }
                         }
                     }
                 }

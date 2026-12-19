@@ -60,6 +60,7 @@ impl CoverDecoder {
                             if done.send((key, decoded)).is_err() {
                                 break;
                             }
+                            crate::gui::wake();
                         }
                     });
                 if let Err(e) = started {

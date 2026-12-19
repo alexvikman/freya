@@ -127,6 +127,7 @@ impl Logos {
                     if done.send((url, small)).is_err() {
                         break;
                     }
+                    crate::gui::wake();
                 }
                 working.fetch_sub(1, Ordering::Relaxed);
             });

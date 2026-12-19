@@ -345,6 +345,8 @@ pub struct App {
     /// far as the system says.
     window_hidden: bool,
     window_focused: bool,
+    /// Monotonic count of primary mouse presses in the main window, forwarded to `App.click-count`.
+    click_count: i32,
     /// Whether the window was closed, Freya staying in the Dock on macOS and in the
     /// notification area on Windows, until it is opened there again.
     window_closed: bool,
@@ -501,6 +503,7 @@ impl App {
             window_closed: false,
             tray: None,
             window_focused: true,
+            click_count: 0,
             log_level: log::Level::Info,
             covers: Covers::new(),
             cover: None,
@@ -700,15 +703,9 @@ impl App {
             }
         }
 
-        let mut dropped = Vec::new();
         let main_window = self.view.ui.window().with_winit_window(|w| w.id());
         for event in self.window_events.take() {
             match event {
-                WindowEvent::FileHover(on) => self
-                    .view
-                    .playlist_out
-                    .write(&self.view.ui, vec![("drop-hover", Value::Bool(on))]),
-                WindowEvent::FileDropped(path) => dropped.push(path),
                 WindowEvent::Occluded(id, hidden) if Some(id) == main_window => {
                     log::debug!("window hidden: {hidden}");
                     self.window_hidden = hidden;
@@ -725,16 +722,25 @@ impl App {
                     self.go_forward();
                     self.note_place();
                 }
-                WindowEvent::Occluded(..) | WindowEvent::Focused(..) => {}
-            }
-        }
-        if !dropped.is_empty() {
-            let first_new = self.playlist.len();
-            let idle = self.player.status().state == PlaybackState::Stopped;
-            self.add_paths(&dropped);
-            // Dropping music onto an idle player starts it.
-            if idle && first_new < self.playlist.len() {
-                self.play_index(first_new);
+                WindowEvent::Click(id, x, y) if Some(id) == main_window => {
+                    self.click_count = self.click_count.wrapping_add(1);
+                    let _ = self.view.ui.set_global_property(
+                        "App",
+                        "click-x",
+                        Value::Number(f64::from(x)),
+                    );
+                    let _ = self.view.ui.set_global_property(
+                        "App",
+                        "click-y",
+                        Value::Number(f64::from(y)),
+                    );
+                    let _ = self.view.ui.set_global_property(
+                        "App",
+                        "click-count",
+                        Value::Number(f64::from(self.click_count)),
+                    );
+                }
+                WindowEvent::Occluded(..) | WindowEvent::Focused(..) | WindowEvent::Click(..) => {}
             }
         }
 

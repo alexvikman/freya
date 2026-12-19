@@ -1,9 +1,9 @@
 // Up Next queue list and track row context menu.
 
-import { Playlist, Playlists, App, TrackRow } from "@freya/v1.slint";
+import { Player, PlaybackState, Playlist, Playlists, App, TrackRow } from "@freya/v1.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
 import { Stage, Theme, Icons } from "theme.slint";
-import { Icon, IconButton, MenuRow, MenuSurface, MenuDivider } from "controls.slint";
+import { Icon, IconButton, PlayingBars, MenuRow, MenuSurface, MenuDivider } from "controls.slint";
 
 /// What a track's menu offers, or a library row's: Play, Add to Up Next, Add to playlist with
 /// the playlists beside it when pointed at, scrolling when there are many, and removing it as
@@ -25,9 +25,56 @@ export component RowMenuBody inherits Rectangle {
     callback done();
 
     property <bool> playlists-open;
+    property <length> last-x;
+    property <length> last-y;
+    property <bool> has-pointer;
+    property <bool> moving-to-submenu;
     property <length> menu-width: 260px;
     property <length> playlists-width: 240px;
     property <length> gap: 4px;
+
+    submenu-stall := Timer {
+        interval: 160ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.moving-to-submenu = false;
+            root.playlists-open = false;
+        }
+    }
+
+    function track-move(mx: length, abs-y: length, close-if-vertical: bool) {
+        if (root.has-pointer) {
+            if ((root.playlists-left ? (root.last-x - mx) : (mx - root.last-x)) > 0.5px
+                && (root.playlists-left ? (root.last-x - mx) : (mx - root.last-x)) * 2.5 >= abs(abs-y - root.last-y)) {
+                root.moving-to-submenu = true;
+            } else if ((root.playlists-left ? (root.last-x - mx) : (mx - root.last-x)) < -0.5px
+                || abs(abs-y - root.last-y) > 2px) {
+                root.moving-to-submenu = false;
+                if (close-if-vertical && root.playlists-open) {
+                    submenu-stall.running = false;
+                    root.playlists-open = false;
+                }
+            }
+        }
+        root.has-pointer = true;
+        root.last-x = mx;
+        root.last-y = abs-y;
+    }
+
+    function on-other-hover(hovered: bool) {
+        if (hovered && root.playlists-open) {
+            if (!root.moving-to-submenu) {
+                submenu-stall.running = false;
+                root.playlists-open = false;
+            } else {
+                submenu-stall.running = false;
+                submenu-stall.running = true;
+            }
+        } else if (!hovered) {
+            submenu-stall.running = false;
+        }
+    }
 
     width: root.menu-width + root.gap + root.playlists-width;
     height: max(menu.preferred-height, playlists.y + playlists.preferred-height);
@@ -43,11 +90,8 @@ export component RowMenuBody inherits Rectangle {
 
             if root.can-play: MenuRow {
                 text: "Play";
-                changed hovered => {
-                    if (self.hovered) {
-                        root.playlists-open = false;
-                    }
-                }
+                changed hovered => { root.on-other-hover(self.hovered); }
+                pointer-moved(mx, my) => { root.track-move(mx, my, true); }
                 activated => {
                     root.play();
                     root.done();
@@ -55,11 +99,8 @@ export component RowMenuBody inherits Rectangle {
             }
             if root.can-enqueue: MenuRow {
                 text: "Add to Up Next";
-                changed hovered => {
-                    if (self.hovered) {
-                        root.playlists-open = false;
-                    }
-                }
+                changed hovered => { root.on-other-hover(self.hovered); }
+                pointer-moved(mx, my) => { root.track-move(mx, (root.can-play ? 32px : 0px) + my, true); }
                 activated => {
                     root.enqueue();
                     root.done();
@@ -72,18 +113,24 @@ export component RowMenuBody inherits Rectangle {
                 background: root.playlists-open ? Theme.hover : transparent;
                 changed hovered => {
                     if (self.hovered && self.enabled) {
+                        submenu-stall.running = false;
                         root.playlists-open = true;
                     }
                 }
-                activated => { root.playlists-open = true; }
+                pointer-moved(mx, my) => {
+                    root.track-move(mx, ((root.can-play ? 1 : 0) + (root.can-enqueue ? 1 : 0)) * 32px + my, false);
+                }
+                activated => {
+                    submenu-stall.running = false;
+                    root.playlists-open = true;
+                }
             }
             if root.remove-text != "": MenuDivider { }
             if root.remove-text != "": MenuRow {
                 text: root.remove-text;
-                changed hovered => {
-                    if (self.hovered) {
-                        root.playlists-open = false;
-                    }
+                changed hovered => { root.on-other-hover(self.hovered); }
+                pointer-moved(mx, my) => {
+                    root.track-move(mx, ((root.can-play ? 1 : 0) + (root.can-enqueue ? 1 : 0) + 1) * 32px + 9px + my, true);
                 }
                 activated => {
                     root.remove();
@@ -168,22 +215,33 @@ component TrackRowView inherits Rectangle {
             Rectangle {
                 width: 30px;
 
-                if !entry.current: Text {
+                if touch.has-hover: IconButton {
+                    x: parent.width - self.width / 2 - 4px;
+                    y: (parent.height - self.height) / 2;
+                    icon: entry.current && Player.state == PlaybackState.playing ? Icons.pause : Icons.play;
+                    size: 28px;
+                    label: entry.current && Player.state == PlaybackState.playing ? "Pause " + entry.name : "Play " + entry.name;
+                    clicked => {
+                        if (entry.current) {
+                            Player.toggle-pause();
+                        } else {
+                            Playlist.activate(root.index);
+                        }
+                    }
+                }
+                if !touch.has-hover && entry.current && Player.state == PlaybackState.playing: PlayingBars {
+                    x: parent.width - self.width;
+                    y: (parent.height - self.height) / 2;
+                    active: true;
+                }
+                if !touch.has-hover && (!entry.current || Player.state != PlaybackState.playing): Text {
                     width: parent.width;
                     height: parent.height;
                     text: entry.number;
                     font-size: 15px;
-                    color: Theme.text-secondary;
+                    color: entry.current ? Theme.accent-text : Theme.text-secondary;
                     horizontal-alignment: right;
                     vertical-alignment: center;
-                }
-                if entry.current: Icon {
-                    x: parent.width - 14px;
-                    y: (parent.height - self.height) / 2;
-                    width: 12px;
-                    height: 12px;
-                    data: Icons.play;
-                    color: Theme.accent-text;
                 }
             }
             // The title over its artist, the album beside them, the length at the end.

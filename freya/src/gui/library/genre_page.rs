@@ -108,6 +108,15 @@ impl LibraryPanel {
             .and_then(|db| db.genre_article(name).ok().flatten())
             .and_then(|kept| kept.answer);
         match article {
+            Some(a) if a.source == "Last.fm" => {
+                let summary = freya_protocol::clean_lastfm_text(&a.summary);
+                let description = freya_protocol::clean_lastfm_text(&a.description);
+                if summary.is_empty() {
+                    Default::default()
+                } else {
+                    (summary, description, a.source, false)
+                }
+            }
             Some(a) => (a.summary, a.description, a.source, false),
             None => Default::default(),
         }
