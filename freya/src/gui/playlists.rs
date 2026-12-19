@@ -65,6 +65,7 @@ impl Playlists {
     }
 
     /// Reads the playlists from the server again off the UI thread: another client changed them.
+    /// Runs on the ordered errands thread so a reload can never overtake an earlier save/delete.
     pub fn reload(&mut self) {
         let Some(server) = self.server.clone() else {
             return;
@@ -72,13 +73,10 @@ impl Playlists {
         self.reload_gen += 1;
         let generation = self.reload_gen;
         let tx = self.reloaded.0.clone();
-        std::thread::Builder::new()
-            .name("freya-playlists-reload".into())
-            .spawn(move || {
-                let _ = tx.send((generation, server.playlists()));
-                crate::gui::wake();
-            })
-            .ok();
+        crate::errands::run(move || {
+            let _ = tx.send((generation, server.playlists()));
+            crate::gui::wake();
+        });
     }
 
     /// Applies any reloaded playlists that arrived from the server.

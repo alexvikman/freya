@@ -59,6 +59,7 @@ impl Stations {
     }
 
     /// Reads the stations from the server again off the UI thread: they changed.
+    /// Runs on the ordered errands thread so a reload can never overtake an earlier `save`.
     pub fn reload(&mut self) {
         let Some(server) = self.server.clone() else {
             return;
@@ -66,13 +67,10 @@ impl Stations {
         self.reload_gen += 1;
         let generation = self.reload_gen;
         let tx = self.reloaded.0.clone();
-        std::thread::Builder::new()
-            .name("freya-stations-reload".into())
-            .spawn(move || {
-                let _ = tx.send((generation, server.stations()));
-                crate::gui::wake();
-            })
-            .ok();
+        crate::errands::run(move || {
+            let _ = tx.send((generation, server.stations()));
+            crate::gui::wake();
+        });
     }
 
     /// Applies any reloaded stations that arrived from the server.
