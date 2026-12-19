@@ -91,8 +91,23 @@ stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 ditto "$app" "$stage/$product.app"
 ln -s /Applications "$stage/Applications"
-hdiutil create -quiet -volname "$product $version" -srcfolder "$stage" -fs HFS+ -format UDZO \
-    -ov "$dist/$name.dmg"
+# macOS CI runners intermittently fail `hdiutil create` with "Resource busy" while
+# diskimages-helper or Spotlight inspects the temporary image; retry a few times.
+attempt=1
+while true; do
+    if hdiutil create -volname "$product $version" -srcfolder "$stage" -fs HFS+ -format UDZO \
+        -ov "$dist/$name.dmg"; then
+        break
+    fi
+    if [ "$attempt" -ge 5 ]; then
+        echo "package-macos: hdiutil create failed after $attempt attempts" >&2
+        exit 1
+    fi
+    echo "package-macos: hdiutil create failed (attempt $attempt), retrying..." >&2
+    rm -f "$dist/$name.dmg"
+    attempt=$((attempt + 1))
+    sleep 5
+done
 if [ "$identity" != "-" ]; then
     codesign --force --timestamp --sign "$identity" "$dist/$name.dmg"
     if $can_notarize; then
