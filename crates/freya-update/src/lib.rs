@@ -25,7 +25,8 @@ pub enum UpdateChannel {
     /// Tested tagged releases (`vX.Y.Z`), signed by the release key.
     #[default]
     Stable,
-    /// Rolling nightly builds from `main` (and newer stable releases), signed by the nightly key.
+    /// Rolling nightly builds from `main` (falling back to latest stable only if no nightly
+    /// release exists), signed by the nightly key.
     Nightly,
 }
 

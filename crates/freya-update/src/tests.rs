@@ -293,24 +293,16 @@ fn nightly_channel_verifies_with_nightly_key_and_tracks_commit_sha() {
     };
     let releases = serde_json::json!([
         {
-            "tag_name": "nightly-2026-12-20-abcdef1-42",
+            "tag_name": "nightly",
             "target_commitish": "abcdef1234567890abcdef1234567890abcdef12",
-            "published_at": "2026-12-20T00:00:00Z",
+            "published_at": "2026-12-01T00:00:00Z",
             "prerelease": true,
             "html_url": "https://example.com/nightly",
             "assets": [asset("n", &file), asset("n", "SHA256SUMS"), asset("n", "SHA256SUMS.sig")]
         },
         {
-            "tag_name": "nightly-2026-12-19-1111111-41",
-            "target_commitish": "1111111234567890abcdef1234567890abcdef12",
-            "published_at": "2026-12-19T12:00:00Z",
-            "prerelease": true,
-            "html_url": "https://example.com/nightly-old",
-            "assets": []
-        },
-        {
             "tag_name": "v0.5.2",
-            "published_at": "2026-12-19T00:00:00Z",
+            "published_at": "2026-12-21T12:00:00Z",
             "html_url": "https://example.com/v0.5.2",
             "assets": [asset("s", &stable_file), asset("s", "SHA256SUMS"), asset("s", "SHA256SUMS.sig")]
         }
@@ -388,6 +380,133 @@ fn nightly_channel_verifies_with_nightly_key_and_tracks_commit_sha() {
     wait(&mut on_nightly);
     assert!(matches!(on_nightly.state(), State::Installed(_)));
     assert_eq!(std::fs::read(&image).unwrap(), stable_pkg);
+}
+
+#[test]
+fn cross_channel_signatures_and_missing_keys_fail_closed() {
+    let release_key = Key::new();
+    let nightly_key = Key::new();
+    let rel_keys: &'static [&'static str] = Box::leak(vec![release_key.line].into_boxed_slice());
+    let night_keys: &'static [&'static str] = Box::leak(vec![nightly_key.line].into_boxed_slice());
+
+    // 1. A nightly release signed with the release key (wrong key) or release namespace must fail.
+    let nightly_file = image_target(Path::new("/x/Freya.AppImage")).asset("nightly");
+    let pkg = b"forged nightly";
+    let sums = format!("{}  {nightly_file}\n", sha256_hex(pkg));
+    let wrong_key_sig = release_key.sign_in(sums.as_bytes(), signing::NIGHTLY_NAMESPACE);
+    let wrong_ns_sig = nightly_key.sign_in(sums.as_bytes(), signing::NAMESPACE);
+
+    for (label, sig) in [("wrong-key", wrong_key_sig), ("wrong-ns", wrong_ns_sig)] {
+        let server = Server::new();
+        let asset = |name: &str| {
+            serde_json::json!({
+                "name": name,
+                "browser_download_url": server.url(&format!("/files/{name}")),
+            })
+        };
+        let releases = serde_json::json!([
+            {
+                "tag_name": "nightly",
+                "target_commitish": "deadbeef1234567890",
+                "prerelease": true,
+                "html_url": "https://example.com/nightly",
+                "assets": [asset(&nightly_file), asset("SHA256SUMS"), asset("SHA256SUMS.sig")]
+            }
+        ]);
+        let feed = server.url("/releases");
+        server.serve(vec![
+            ("/releases".to_owned(), releases.to_string().into_bytes()),
+            (format!("/files/{nightly_file}"), pkg.to_vec()),
+            ("/files/SHA256SUMS".to_owned(), sums.as_bytes().to_vec()),
+            ("/files/SHA256SUMS.sig".to_owned(), sig.into_bytes()),
+        ]);
+
+        let image = temp_image(&format!("nightly-{label}"));
+        let mut updater = Updater::with(
+            Product::Freya,
+            "0.5.3",
+            None,
+            feed,
+            rel_keys,
+            night_keys,
+            Some(image_target(&image)),
+        );
+        updater.set_channel(UpdateChannel::Nightly);
+        updater.check(true, None);
+        wait(&mut updater);
+        updater.install();
+        wait(&mut updater);
+        let State::Failed(error) = updater.state() else {
+            panic!("{label}: expected failure, got {:?}", updater.state());
+        };
+        assert!(
+            error.contains("not signed by Freya's nightly key"),
+            "{label}: {error}"
+        );
+        assert_eq!(std::fs::read(&image).unwrap(), b"old Freya");
+    }
+
+    // 2. A stable release signed with the nightly key must fail.
+    let stable_file = image_target(Path::new("/x/Freya.AppImage")).asset("9.0.0");
+    let stable_pkg = b"forged stable";
+    let stable_sums = format!("{}  {stable_file}\n", sha256_hex(stable_pkg));
+    let forged_sig = nightly_key.sign_in(stable_sums.as_bytes(), signing::NAMESPACE);
+    let server = Server::new();
+    let asset = |name: &str| {
+        serde_json::json!({
+            "name": name,
+            "browser_download_url": server.url(&format!("/files/{name}")),
+        })
+    };
+    let releases = serde_json::json!([
+        {
+            "tag_name": "v9.0.0",
+            "html_url": "https://example.com/v9.0.0",
+            "assets": [asset(&stable_file), asset("SHA256SUMS"), asset("SHA256SUMS.sig")]
+        }
+    ]);
+    let feed = server.url("/releases");
+    server.serve(vec![
+        ("/releases".to_owned(), releases.to_string().into_bytes()),
+        (format!("/files/{stable_file}"), stable_pkg.to_vec()),
+        ("/files/SHA256SUMS".to_owned(), stable_sums.into_bytes()),
+        ("/files/SHA256SUMS.sig".to_owned(), forged_sig.into_bytes()),
+    ]);
+
+    let image = temp_image("stable-forged");
+    let mut updater = Updater::with(
+        Product::Freya,
+        "0.5.3",
+        None,
+        feed.clone(),
+        rel_keys,
+        night_keys,
+        Some(image_target(&image)),
+    );
+    updater.check(true, None);
+    wait(&mut updater);
+    updater.install();
+    wait(&mut updater);
+    let State::Failed(error) = updater.state() else {
+        panic!("expected failure, got {:?}", updater.state());
+    };
+    assert!(
+        error.contains("not signed by Freya's release key"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(&image).unwrap(), b"old Freya");
+
+    // 3. Empty key lists fail closed (cannot self-install).
+    let no_keys = Updater::with(
+        Product::Freya,
+        "0.5.3",
+        None,
+        feed,
+        &[],
+        &[],
+        Some(image_target(&image)),
+    );
+    assert!(!no_keys.can_install());
 }
 
 #[test]

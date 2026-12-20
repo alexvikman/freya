@@ -186,15 +186,14 @@ jobs:
       - name: Publish rolling nightly pre-release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
           RUN_NUMBER: ${{ github.run_number }}
         run: |
           short="${SHA::7}"
           build_date="$(date -u +%Y-%m-%d)"
-          # Unique tag per build so GitHub Immutable Releases never rejects a reused tag name.
-          tag="nightly-${build_date}-${short}-${RUN_NUMBER}"
           cat > notes.md <<NOTES
-          Automatic nightly build of \`main\` at \`${short}\` (run ${RUN_NUMBER}). Replaced on every push to \`main\`.
+          Automatic nightly build of \`main\` at \`${short}\` (run ${RUN_NUMBER}). Updated in place on every push to \`main\`.
 
           Opt in to automatic nightly updates in **Settings → General → Updates** (client) or **Settings → Server → Updates** (server), or install manually:
 
@@ -212,15 +211,30 @@ jobs:
           gh attestation verify Freya-nightly-macos-aarch64.app.zip -R ${GITHUB_REPOSITORY}
           \`\`\`
           NOTES
-          gh release create "$tag" \
-            artifacts/* \
-            --target "$SHA" \
-            --prerelease \
-            --title "Nightly ${build_date} (${short})" \
-            --notes-file notes.md
-          # Remove older nightly pre-releases after the new one is live so Releases stays tidy.
-          for old in $(gh release list --limit 30 --json tagName --jq '.[] | select(.tagName == "nightly" or (.tagName | startswith("nightly-"))) | .tagName'); do
-            if [ "$old" != "$tag" ]; then
-              gh release delete "$old" --yes --cleanup-tag || true
+          if gh release view nightly --repo "$GH_REPO" >/dev/null 2>&1; then
+            if gh api "repos/${GH_REPO}/git/refs/tags/nightly" >/dev/null 2>&1; then
+              gh api -X PATCH "repos/${GH_REPO}/git/refs/tags/nightly" -f sha="$SHA" -F force=true >/dev/null
+            else
+              gh api -X POST "repos/${GH_REPO}/git/refs" -f ref="refs/tags/nightly" -f sha="$SHA" >/dev/null
             fi
-          done
+            gh release upload nightly \
+              --repo "$GH_REPO" \
+              --clobber \
+              artifacts/*
+            gh release edit nightly \
+              --repo "$GH_REPO" \
+              --tag nightly \
+              --target "$SHA" \
+              --draft=false \
+              --prerelease \
+              --title "Nightly ${build_date} (${short})" \
+              --notes-file notes.md
+          else
+            gh release create nightly \
+              --repo "$GH_REPO" \
+              artifacts/* \
+              --target "$SHA" \
+              --prerelease \
+              --title "Nightly ${build_date} (${short})" \
+              --notes-file notes.md
+          fi

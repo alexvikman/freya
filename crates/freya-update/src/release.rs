@@ -49,21 +49,14 @@ pub struct Asset {
 }
 
 impl Release {
-    /// Whether this release is a rolling nightly pre-release (`nightly` or `nightly-...`).
+    /// Whether this release is the rolling `nightly` pre-release.
     pub fn is_nightly(&self) -> bool {
-        self.tag_name == "nightly" || self.tag_name.starts_with("nightly-")
+        self.tag_name == "nightly"
     }
 
-    /// The first 7 lowercase hex characters of `target_commitish` for a nightly release,
-    /// falling back to a 7-char hex segment in `nightly-YYYY-MM-DD-<sha>` tags.
+    /// The first 7 lowercase hex characters of `target_commitish` for the rolling nightly release.
     pub fn nightly_short_sha(&self) -> Option<String> {
-        if let Some(short) = short_sha(&self.target_commitish) {
-            return Some(short);
-        }
-        self.tag_name
-            .strip_prefix("nightly-")?
-            .split('-')
-            .find_map(|part| (part.len() == 7).then(|| short_sha(part)).flatten())
+        short_sha(&self.target_commitish)
     }
 
     /// `0.2.0` for the tag `v0.2.0`, or `"nightly"` for the nightly tag (used for asset naming).
@@ -104,10 +97,11 @@ impl Release {
         let running_short = current_nightly_commit.and_then(short_sha);
         match channel {
             UpdateChannel::Stable => {
-                if self.is_nightly() {
+                if self.is_nightly() || self.prerelease || version(&self.tag_name).is_none() {
                     return false;
                 }
-                // Switching from a nightly build back to Stable offers the latest stable release.
+                // Switching from a nightly build back to Stable offers the latest stable release
+                // even when its semver matches the running build's Cargo version.
                 if running_short.is_some() {
                     return true;
                 }
@@ -183,11 +177,31 @@ pub fn agent() -> ureq::Agent {
         .into()
 }
 
-/// The newest published release for `channel`, leaving out drafts.
+/// Selects the candidate release for `channel` from a list of GitHub Releases, leaving out drafts.
 ///
-/// On [`UpdateChannel::Stable`], only non-prerelease `vX.Y.Z` releases are considered.
-/// On [`UpdateChannel::Nightly`], the rolling `nightly` pre-release is selected unless a newer
-/// stable release was published more recently.
+/// - [`UpdateChannel::Stable`] picks only the highest published semver tag (`vX.Y.Z`) that is not a
+///   pre-release.
+/// - [`UpdateChannel::Nightly`] always picks the rolling `nightly` release when one exists (never
+///   comparing `published_at` against stable releases, because in-place updates keep `published_at`
+///   fixed and manually approved stable releases may be published after newer `main` commits),
+///   falling back to the latest stable release only if no `nightly` release exists.
+pub(crate) fn select_release(releases: &[Release], channel: UpdateChannel) -> Option<Release> {
+    let stable = releases
+        .iter()
+        .filter(|r| !r.draft && !r.prerelease && version(&r.tag_name).is_some())
+        .max_by_key(|r| version_key(r.version()))
+        .cloned();
+    if channel == UpdateChannel::Stable {
+        return stable;
+    }
+    let nightly = releases
+        .iter()
+        .find(|r| !r.draft && r.is_nightly())
+        .cloned();
+    nightly.or(stable)
+}
+
+/// The newest published release for `channel`, leaving out drafts.
 pub fn latest_for(
     agent: &ureq::Agent,
     feed: &str,
@@ -196,36 +210,7 @@ pub fn latest_for(
     let text = get(agent, feed, MAX_FEED, |_, _| {})?;
     let releases: Vec<Release> =
         serde_json::from_slice(&text).context("the list of releases is not as expected")?;
-    let stable = releases
-        .iter()
-        .filter(|r| !r.draft && !r.prerelease && version(&r.tag_name).is_some())
-        .max_by_key(|r| version_key(r.version()))
-        .cloned();
-    if channel == UpdateChannel::Stable {
-        return Ok(stable);
-    }
-    let nightly = releases
-        .into_iter()
-        .filter(|r| !r.draft && r.is_nightly())
-        .max_by(|a, b| {
-            a.published_at
-                .cmp(&b.published_at)
-                .then_with(|| a.tag_name.cmp(&b.tag_name))
-        });
-    Ok(match (nightly, stable) {
-        (Some(n), Some(s)) => {
-            if !s.published_at.is_empty()
-                && !n.published_at.is_empty()
-                && s.published_at > n.published_at
-            {
-                Some(s)
-            } else {
-                Some(n)
-            }
-        }
-        (Some(n), None) => Some(n),
-        (None, stable) => stable,
-    })
+    Ok(select_release(&releases, channel))
 }
 
 /// Downloads `file` of `release`, after checking the signature of the release's `SHA256SUMS`
@@ -374,5 +359,102 @@ mod tests {
             plain_notes("## Changes\n\n- **Faster** search\n* `--version` works\n"),
             "Changes\n\n• Faster search\n• --version works"
         );
+    }
+
+    fn make_release(
+        tag: &str,
+        target_commitish: &str,
+        published_at: &str,
+        draft: bool,
+        prerelease: bool,
+    ) -> Release {
+        Release {
+            tag_name: tag.to_owned(),
+            target_commitish: target_commitish.to_owned(),
+            published_at: published_at.to_owned(),
+            body: None,
+            draft,
+            prerelease,
+            html_url: format!("https://example.com/{tag}"),
+            assets: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn stable_channel_picks_highest_published_semver_only() {
+        let releases = vec![
+            make_release("v1.0.0", "", "2026-12-20T00:00:00Z", true, false),
+            make_release("v2.0.0", "", "2026-12-20T00:00:00Z", false, true),
+            make_release(
+                "nightly",
+                "abcdef1234567",
+                "2026-12-20T00:00:00Z",
+                false,
+                true,
+            ),
+            make_release("v0.9.9", "", "2026-12-18T00:00:00Z", false, false),
+            make_release("v0.10.0", "", "2026-12-19T00:00:00Z", false, false),
+        ];
+        let picked = select_release(&releases, UpdateChannel::Stable).unwrap();
+        assert_eq!(picked.tag_name, "v0.10.0");
+    }
+
+    #[test]
+    fn nightly_channel_prefers_nightly_even_when_stable_has_newer_published_at() {
+        // An in-place rolling nightly keeps its original published_at, while a manually approved
+        // stable release can have a much newer published_at. Nightly must still pick nightly.
+        let releases = vec![
+            make_release("v0.5.3", "", "2026-12-21T12:00:00Z", false, false),
+            make_release(
+                "nightly",
+                "abcdef1234567890abcdef1234567890abcdef12",
+                "2026-12-01T00:00:00Z",
+                false,
+                true,
+            ),
+        ];
+        let picked = select_release(&releases, UpdateChannel::Nightly).unwrap();
+        assert_eq!(picked.tag_name, "nightly");
+        assert_eq!(picked.display_version(), "nightly-abcdef1");
+    }
+
+    #[test]
+    fn nightly_channel_falls_back_to_stable_only_when_no_published_nightly_exists() {
+        let releases = vec![
+            make_release(
+                "nightly",
+                "abcdef1234567",
+                "2026-12-20T00:00:00Z",
+                true,
+                true,
+            ),
+            make_release("v0.5.2", "", "2026-12-19T00:00:00Z", false, false),
+            make_release("v0.5.3", "", "2026-12-20T00:00:00Z", false, false),
+        ];
+        let picked = select_release(&releases, UpdateChannel::Nightly).unwrap();
+        assert_eq!(picked.tag_name, "v0.5.3");
+    }
+
+    #[test]
+    fn channel_switching_offers_updates_in_both_directions_even_when_semver_matches() {
+        let stable = make_release("v0.5.3", "", "2026-12-21T00:00:00Z", false, false);
+        let nightly = make_release(
+            "nightly",
+            "abcdef1234567890abcdef1234567890abcdef12",
+            "2026-12-01T00:00:00Z",
+            false,
+            true,
+        );
+
+        // Stable 0.5.3 -> Nightly offers nightly.
+        assert!(nightly.is_update_for("0.5.3", None, UpdateChannel::Nightly));
+        // Already on nightly-abcdef1 -> Nightly does not re-offer the same commit.
+        assert!(!nightly.is_update_for("0.5.3", Some("abcdef1234567890"), UpdateChannel::Nightly));
+        // Already on an older nightly -> Nightly offers the newer commit.
+        assert!(nightly.is_update_for("0.5.3", Some("1111111234567890"), UpdateChannel::Nightly));
+        // Nightly 0.5.3 -> Stable offers v0.5.3 even though Cargo semver matches!
+        assert!(stable.is_update_for("0.5.3", Some("abcdef1234567890"), UpdateChannel::Stable));
+        // Stable 0.5.3 -> Stable does not re-offer v0.5.3.
+        assert!(!stable.is_update_for("0.5.3", None, UpdateChannel::Stable));
     }
 }
