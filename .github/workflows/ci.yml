@@ -145,6 +145,10 @@ jobs:
       github.ref == 'refs/heads/main'
     needs: [fmt, test, deps, scripts, secrets]
     runs-on: macos-15
+    env:
+      # Skip LTO on rolling nightly builds so warm-cache pushes build in a few minutes.
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -160,9 +164,9 @@ jobs:
             ~/.cargo/git/db/
             ~/.cargo/bin/cargo-packager
             target/release/
-          key: nightly-macos-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ env.CARGO_PACKAGER_VERSION }}
+          key: nightly-macos-v2-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ env.CARGO_PACKAGER_VERSION }}
           restore-keys: |
-            nightly-macos-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+            nightly-macos-v2-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
       - name: cargo-packager
         run: >-
           command -v cargo-packager >/dev/null ||
@@ -199,6 +203,10 @@ jobs:
       github.ref == 'refs/heads/main'
     needs: [fmt, test, deps, scripts, secrets]
     runs-on: windows-2025
+    env:
+      # Skip LTO on rolling nightly builds so warm-cache pushes build in a few minutes.
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     defaults:
       run:
         shell: bash
@@ -217,9 +225,9 @@ jobs:
             ~/.cargo/git/db/
             ~/.cargo/bin/cargo-packager.exe
             target/release/
-          key: nightly-windows-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ env.CARGO_PACKAGER_VERSION }}
+          key: nightly-windows-v2-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ env.CARGO_PACKAGER_VERSION }}
           restore-keys: |
-            nightly-windows-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
+            nightly-windows-v2-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
       - name: cargo-packager
         run: >-
           command -v cargo-packager >/dev/null ||

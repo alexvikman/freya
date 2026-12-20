@@ -21,11 +21,9 @@ all = { level = "warn", priority = -1 }
 # Decoding in an unoptimised build is too slow for real-time playback.
 opt-level = 2
 
-# Whole-program optimization: smaller, somewhat faster binaries, at the cost of slower
-# release builds.
+# ThinLTO keeps release binaries compact and fast while parallelizing across CPU cores.
 [profile.release]
-lto = "fat"
-codegen-units = 1
+lto = "thin"
 
 # Slint's software renderer on macOS presents through softbuffer; Freya's copy keeps the pixels
 # between frames and shows them through IOSurfaces (see vendor/README.md).
