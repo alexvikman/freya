@@ -276,7 +276,12 @@ impl Updater {
         let spawned = std::thread::Builder::new()
             .name("freya-update".into())
             .spawn(move || {
-                let file = target.asset(release.asset_version());
+                let asset_version = release.asset_version();
+                let file = target.asset(&asset_version);
+                let expected_nightly_commit = release
+                    .is_nightly()
+                    .then(|| release.nightly_short_sha())
+                    .flatten();
                 let progress = send.clone();
                 let result = release::download_verified(
                     &release::agent(),
@@ -290,7 +295,7 @@ impl Updater {
                         }
                     },
                 )
-                .and_then(|package| target.install(&package));
+                .and_then(|package| target.install(&package, expected_nightly_commit.as_deref()));
                 let _ = send.send(News::Installed(result));
             });
         match spawned {

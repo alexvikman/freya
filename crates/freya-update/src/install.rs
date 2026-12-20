@@ -158,16 +158,24 @@ impl Target {
 
     /// Puts `package`, the downloaded release file, in place of the running Freya. The running
     /// Freya keeps running; the new one starts with `restart`.
-    pub fn install(&self, package: &[u8]) -> Result<()> {
+    ///
+    /// When `expected_nightly_commit` is `Some(short_sha)`, macOS bundles must also declare that
+    /// exact commit in their signed `Contents/Info.plist` (`FreyaNightlyCommit`) before swap.
+    pub fn install(&self, package: &[u8], expected_nightly_commit: Option<&str>) -> Result<()> {
         match &self.place {
-            Place::MacApp(app) => self.install_app(app, package),
+            Place::MacApp(app) => self.install_app(app, package, expected_nightly_commit),
             Place::AppImage(image) => self.install_image(image, package),
             Place::WindowsExe(exe) => self.install_windows(exe, package),
             Place::WindowsMsi { staging, .. } => self.stage_windows_msi(staging, package),
         }
     }
 
-    fn install_app(&self, app: &Path, zip: &[u8]) -> Result<()> {
+    fn install_app(
+        &self,
+        app: &Path,
+        zip: &[u8],
+        expected_nightly_commit: Option<&str>,
+    ) -> Result<()> {
         let staging = self.beside("update")?;
         let old = self.beside("old")?;
         let archive = self.beside("update.zip")?;
@@ -188,10 +196,20 @@ impl Target {
         // The bundle in the release, "Freya.app" or "Freya Server.app".
         let new = staging.join(format!("{}.app", self.product.name()));
         // The signature seals the whole bundle: anything changed or missing shows here.
-        run(Command::new("/usr/bin/codesign")
+        if let Err(e) = run(Command::new("/usr/bin/codesign")
             .args(["--verify", "--deep", "--strict"])
             .arg(&new))
-        .context("the new app's signature does not hold")?;
+        .context("the new app's signature does not hold")
+        {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(e);
+        }
+        if let Some(expected) = expected_nightly_commit
+            && let Err(e) = verify_app_nightly_commit(&new, expected)
+        {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(e);
+        }
 
         std::fs::rename(app, &old).context("could not move the running app aside")?;
         if let Err(e) = std::fs::rename(&new, app) {
@@ -531,6 +549,29 @@ fn write_new(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     file.sync_all()
 }
 
+/// Checks that a signed macOS nightly bundle embeds `expected` (7-char lowercase commit SHA) in
+/// `Contents/Info.plist` under `FreyaNightlyCommit`.
+fn verify_app_nightly_commit(app: &Path, expected: &str) -> Result<()> {
+    let plist = app.join("Contents/Info.plist");
+    let output = Command::new("/usr/libexec/PlistBuddy")
+        .args(["-c", "Print :FreyaNightlyCommit"])
+        .arg(&plist)
+        .output()
+        .with_context(|| format!("could not inspect {}", plist.display()))?;
+    if !output.status.success() {
+        bail!("the nightly app bundle does not declare FreyaNightlyCommit");
+    }
+    let raw = String::from_utf8_lossy(&output.stdout);
+    let actual = crate::release::short_sha(raw.trim())
+        .context("the nightly app bundle declares an invalid FreyaNightlyCommit")?;
+    let expected =
+        crate::release::short_sha(expected).context("expected nightly commit SHA is invalid")?;
+    if actual != expected {
+        bail!("the nightly app bundle is built from commit {actual}, expected {expected}");
+    }
+    Ok(())
+}
+
 fn run(command: &mut Command) -> Result<()> {
     let output = command.output()?;
     if !output.status.success() {
@@ -551,16 +592,22 @@ mod tests {
     }
 
     /// A tiny signed app: a script as its executable, signed ad hoc as releases are.
-    fn make_app(dir: &Path, marker: &str) -> PathBuf {
+    fn make_app(dir: &Path, marker: &str, nightly_commit: Option<&str>) -> PathBuf {
         let app = dir.join("Freya.app");
         let macos = app.join("Contents/MacOS");
         std::fs::create_dir_all(&macos).unwrap();
+        let commit_entry = nightly_commit
+            .map(|c| format!("<key>FreyaNightlyCommit</key><string>{c}</string>"))
+            .unwrap_or_default();
         std::fs::write(
             app.join("Contents/Info.plist"),
-            "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict>\
-             <key>CFBundleExecutable</key><string>freya</string>\
-             <key>CFBundleIdentifier</key><string>io.github.alexvikman.freya.test</string>\
-             </dict></plist>",
+            format!(
+                "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict>\
+                 <key>CFBundleExecutable</key><string>freya</string>\
+                 <key>CFBundleIdentifier</key><string>io.github.alexvikman.freya.test</string>\
+                 {commit_entry}\
+                 </dict></plist>"
+            ),
         )
         .unwrap();
         std::fs::write(macos.join("freya"), format!("#!/bin/sh\necho {marker}\n")).unwrap();
@@ -603,11 +650,11 @@ mod tests {
     #[test]
     fn swaps_the_app_and_refuses_a_broken_one() {
         let release = temp_dir("release");
-        let new = make_app(&release, "new");
+        let new = make_app(&release, "new", None);
         let package = zip(&new, &release.join("new.zip"));
 
         let installed = temp_dir("installed");
-        let app = make_app(&installed, "old");
+        let app = make_app(&installed, "old", None);
         let target = Target {
             product: Product::Freya,
             place: Place::MacApp(app.clone()),
@@ -616,7 +663,7 @@ mod tests {
             target.asset("0.2.0"),
             format!("Freya-0.2.0-macos-{}.app.zip", std::env::consts::ARCH)
         );
-        target.install(&package).unwrap();
+        target.install(&package, None).unwrap();
         let script = std::fs::read_to_string(app.join("Contents/MacOS/freya")).unwrap();
         assert!(script.contains("new"), "the new app is in place");
         assert!(installed.join(".Freya.app.old").exists());
@@ -626,7 +673,7 @@ mod tests {
         // Changed after signing: refused, and the installed app is left alone.
         std::fs::write(new.join("Contents/MacOS/freya"), "#!/bin/sh\necho evil\n").unwrap();
         let broken = zip(&new, &release.join("broken.zip"));
-        assert!(target.install(&broken).is_err());
+        assert!(target.install(&broken, None).is_err());
         let script = std::fs::read_to_string(app.join("Contents/MacOS/freya")).unwrap();
         assert!(script.contains("new"), "still the good app");
         assert!(
@@ -637,6 +684,45 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&release).unwrap();
+        std::fs::remove_dir_all(&installed).unwrap();
+    }
+
+    #[test]
+    fn installs_nightly_app_and_verifies_embedded_commit_sha() {
+        let installed = temp_dir("nightly-installed");
+        let app = make_app(&installed, "stable", None);
+        let target = Target {
+            product: Product::Freya,
+            place: Place::MacApp(app.clone()),
+        };
+
+        // Wrong commit SHA and missing commit SHA must both be refused, leaving the installed app untouched.
+        for (label, commit) in [("wrong", Some("deadbee")), ("missing", None)] {
+            let rel = temp_dir(&format!("nightly-{label}"));
+            let pkg_app = make_app(&rel, label, commit);
+            let package = zip(&pkg_app, &rel.join("nightly.zip"));
+            assert!(
+                target.install(&package, Some("a1b2c3d")).is_err(),
+                "{label} nightly bundle should be refused"
+            );
+            let script = std::fs::read_to_string(app.join("Contents/MacOS/freya")).unwrap();
+            assert!(
+                script.contains("stable"),
+                "{label}: installed app untouched"
+            );
+            assert!(!installed.join(".Freya.app.update").exists());
+            std::fs::remove_dir_all(&rel).unwrap();
+        }
+
+        // Matching commit SHA succeeds.
+        let good_rel = temp_dir("nightly-good");
+        let good_app = make_app(&good_rel, "nightly-good", Some("a1b2c3d"));
+        let good_package = zip(&good_app, &good_rel.join("nightly-good.zip"));
+        target.install(&good_package, Some("a1b2c3d")).unwrap();
+        let script = std::fs::read_to_string(app.join("Contents/MacOS/freya")).unwrap();
+        assert!(script.contains("nightly-good"));
+
+        std::fs::remove_dir_all(&good_rel).unwrap();
         std::fs::remove_dir_all(&installed).unwrap();
     }
 }
@@ -686,7 +772,7 @@ mod windows_tests {
             ("../escaped.exe", b"evil"),
             ("other.dll", b"ignored"),
         ]);
-        target.install(&pkg).unwrap();
+        target.install(&pkg, None).unwrap();
 
         assert_eq!(std::fs::read(&exe).unwrap(), b"new-server");
         assert_eq!(
@@ -703,7 +789,7 @@ mod windows_tests {
 
         // An archive missing the main executable is refused and leaves the install alone.
         let bad = make_zip(&[("THIRD-PARTY.html", b"only-licenses")]);
-        assert!(target.install(&bad).is_err());
+        assert!(target.install(&bad, None).is_err());
         assert_eq!(std::fs::read(&exe).unwrap(), b"new-server");
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -725,8 +811,8 @@ mod windows_tests {
             target.asset("0.5.1"),
             format!("Freya-0.5.1-windows-{}.msi", std::env::consts::ARCH)
         );
-        assert!(target.install(b"").is_err());
-        target.install(b"fake-msi-bytes").unwrap();
+        assert!(target.install(b"", None).is_err());
+        target.install(b"fake-msi-bytes", None).unwrap();
         assert_eq!(std::fs::read(&staged).unwrap(), b"fake-msi-bytes");
         target.clean_up();
         assert!(!staged.exists());

@@ -59,12 +59,17 @@ impl Release {
         parse_nightly_tag(&self.tag_name, &self.target_commitish).map(|(_, commit)| commit)
     }
 
-    /// `0.2.0` for the tag `v0.2.0`, or `"nightly"` for the nightly tag (used for asset naming).
-    pub fn asset_version(&self) -> &str {
+    /// Version token used in release asset filenames: `"0.2.0"` for `v0.2.0`,
+    /// `"nightly-abcdef1"` for a versioned immutable nightly tag (`nightly-YYYYMMDD-HHMMSS-abcdef1`),
+    /// or `"nightly"` for a legacy single `nightly` tag.
+    pub fn asset_version(&self) -> String {
         if self.is_nightly() {
-            "nightly"
+            match self.nightly_short_sha() {
+                Some(short) if self.tag_name != "nightly" => format!("nightly-{short}"),
+                _ => "nightly".to_owned(),
+            }
         } else {
-            version(&self.tag_name).unwrap_or(&self.tag_name)
+            version(&self.tag_name).unwrap_or(&self.tag_name).to_owned()
         }
     }
 
@@ -77,7 +82,7 @@ impl Release {
                 None => "nightly".to_owned(),
             }
         } else {
-            self.asset_version().to_owned()
+            self.version().to_owned()
         }
     }
 

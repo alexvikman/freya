@@ -274,7 +274,7 @@ fn refuses_a_changed_package_or_another_key() {
 fn nightly_channel_verifies_with_nightly_key_and_tracks_commit_sha() {
     let release_key = Key::new();
     let nightly_key = Key::new();
-    let file = image_target(Path::new("/x/Freya.AppImage")).asset("nightly");
+    let file = image_target(Path::new("/x/Freya.AppImage")).asset("nightly-abcdef1");
     let pkg = b"nightly Freya";
     let sums = format!("{}  {file}\n", sha256_hex(pkg));
     let sig = nightly_key.sign_in(sums.as_bytes(), signing::NIGHTLY_NAMESPACE);
@@ -351,7 +351,7 @@ fn nightly_channel_verifies_with_nightly_key_and_tracks_commit_sha() {
         panic!("nightly should be offered, not {:?}", updater.state());
     };
     assert_eq!(release.display_version(), "nightly-abcdef1");
-    assert_eq!(release.asset_version(), "nightly");
+    assert_eq!(release.asset_version(), "nightly-abcdef1");
     updater.install();
     wait(&mut updater);
     assert!(matches!(updater.state(), State::Installed(_)));
@@ -398,13 +398,39 @@ fn cross_channel_signatures_and_missing_keys_fail_closed() {
     let night_keys: &'static [&'static str] = Box::leak(vec![nightly_key.line].into_boxed_slice());
 
     // 1. A nightly release signed with the release key (wrong key) or release namespace must fail.
-    let nightly_file = image_target(Path::new("/x/Freya.AppImage")).asset("nightly");
+    let nightly_file = image_target(Path::new("/x/Freya.AppImage")).asset("nightly-deadbee");
     let pkg = b"forged nightly";
     let sums = format!("{}  {nightly_file}\n", sha256_hex(pkg));
     let wrong_key_sig = release_key.sign_in(sums.as_bytes(), signing::NIGHTLY_NAMESPACE);
     let wrong_ns_sig = nightly_key.sign_in(sums.as_bytes(), signing::NAMESPACE);
 
-    for (label, sig) in [("wrong-key", wrong_key_sig), ("wrong-ns", wrong_ns_sig)] {
+    // Also test replay protection: a validly signed SHA256SUMS from an older nightly commit
+    // (`1111111`) replayed onto a newer nightly tag (`deadbee`) must fail because the per-commit
+    // asset filename does not match.
+    let older_nightly_file = image_target(Path::new("/x/Freya.AppImage")).asset("nightly-1111111");
+    let older_sums = format!("{}  {older_nightly_file}\n", sha256_hex(pkg));
+    let older_sig = nightly_key.sign_in(older_sums.as_bytes(), signing::NIGHTLY_NAMESPACE);
+
+    for (label, sums_body, sig, expected_err) in [
+        (
+            "wrong-key",
+            sums.as_str(),
+            wrong_key_sig,
+            "not signed by Freya's nightly key",
+        ),
+        (
+            "wrong-ns",
+            sums.as_str(),
+            wrong_ns_sig,
+            "not signed by Freya's nightly key",
+        ),
+        (
+            "replayed-older-commit",
+            older_sums.as_str(),
+            older_sig,
+            "SHA256SUMS lists no",
+        ),
+    ] {
         let server = Server::new();
         let asset = |name: &str| {
             serde_json::json!({
@@ -425,7 +451,10 @@ fn cross_channel_signatures_and_missing_keys_fail_closed() {
         server.serve(vec![
             ("/releases".to_owned(), releases.to_string().into_bytes()),
             (format!("/files/{nightly_file}"), pkg.to_vec()),
-            ("/files/SHA256SUMS".to_owned(), sums.as_bytes().to_vec()),
+            (
+                "/files/SHA256SUMS".to_owned(),
+                sums_body.as_bytes().to_vec(),
+            ),
             ("/files/SHA256SUMS.sig".to_owned(), sig.into_bytes()),
         ]);
 
@@ -447,10 +476,7 @@ fn cross_channel_signatures_and_missing_keys_fail_closed() {
         let State::Failed(error) = updater.state() else {
             panic!("{label}: expected failure, got {:?}", updater.state());
         };
-        assert!(
-            error.contains("not signed by Freya's nightly key"),
-            "{label}: {error}"
-        );
+        assert!(error.contains(expected_err), "{label}: {error}");
         assert_eq!(std::fs::read(&image).unwrap(), b"old Freya");
     }
 

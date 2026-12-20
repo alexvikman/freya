@@ -63,18 +63,21 @@ jobs:
           FREYA_LASTFM_API_KEY: ${{ secrets.FREYA_LASTFM_API_KEY }}
           FREYA_LASTFM_SECRET: ${{ secrets.FREYA_LASTFM_SECRET }}
         run: |
+          short="${FREYA_NIGHTLY_COMMIT::7}"
           cargo packager -p freya --release --formats app
           cargo packager -p freya-server --release --formats app
           mkdir -p nightly-artifacts
           for app in "target/packages/Freya.app" "target/packages/Freya Server.app"; do
+            /usr/libexec/PlistBuddy -c "Delete :FreyaNightlyCommit" "$app/Contents/Info.plist" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :FreyaNightlyCommit string $short" "$app/Contents/Info.plist"
             xattr -cr "$app"
             codesign --force --options runtime --sign - "$app"
             codesign --verify --deep --strict "$app"
           done
           ditto -c -k --keepParent "target/packages/Freya.app" \
-            nightly-artifacts/Freya-nightly-macos-aarch64.app.zip
+            "nightly-artifacts/Freya-nightly-${short}-macos-aarch64.app.zip"
           ditto -c -k --keepParent "target/packages/Freya Server.app" \
-            nightly-artifacts/FreyaServer-nightly-macos-aarch64.app.zip
+            "nightly-artifacts/FreyaServer-nightly-${short}-macos-aarch64.app.zip"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nightly-macos-aarch64
@@ -119,15 +122,16 @@ jobs:
           FREYA_LASTFM_API_KEY: ${{ secrets.FREYA_LASTFM_API_KEY }}
           FREYA_LASTFM_SECRET: ${{ secrets.FREYA_LASTFM_SECRET }}
         run: |
+          short="${FREYA_NIGHTLY_COMMIT::7}"
           mkdir -p nightly-artifacts
           cargo packager -p freya --release --formats wix
-          mv target/packages/*.msi nightly-artifacts/Freya-nightly-windows-x86_64.msi
+          mv target/packages/*.msi "nightly-artifacts/Freya-nightly-${short}-windows-x86_64.msi"
           cargo packager -p freya-server --release --formats wix
-          mv target/packages/*.msi nightly-artifacts/FreyaServer-nightly-windows-x86_64.msi
+          mv target/packages/*.msi "nightly-artifacts/FreyaServer-nightly-${short}-windows-x86_64.msi"
           powershell -NoProfile -Command \
-            "Compress-Archive -Force -Path 'target/release/freya.exe','target/release/freya-cli.exe','licenses/THIRD-PARTY.html' -DestinationPath 'nightly-artifacts/Freya-nightly-windows-x86_64.zip'"
+            "Compress-Archive -Force -Path 'target/release/freya.exe','target/release/freya-cli.exe','licenses/THIRD-PARTY.html' -DestinationPath 'nightly-artifacts/Freya-nightly-${short}-windows-x86_64.zip'"
           powershell -NoProfile -Command \
-            "Compress-Archive -Force -Path 'target/release/freya-server.exe','licenses/THIRD-PARTY.html' -DestinationPath 'nightly-artifacts/FreyaServer-nightly-windows-x86_64.zip'"
+            "Compress-Archive -Force -Path 'target/release/freya-server.exe','licenses/THIRD-PARTY.html' -DestinationPath 'nightly-artifacts/FreyaServer-nightly-${short}-windows-x86_64.zip'"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nightly-windows-x86_64
@@ -199,7 +203,7 @@ jobs:
 
           Opt in to automatic nightly updates in **Settings → General → Updates** (client) or **Settings → Server → Updates** (server), or install manually:
 
-          - **macOS (Apple Silicon):** unzip \`Freya-nightly-macos-aarch64.app.zip\` / \`FreyaServer-nightly-macos-aarch64.app.zip\` and move the app bundle to \`/Applications\`. Because nightly builds are unsigned, remove the quarantine flag once:
+          - **macOS (Apple Silicon):** unzip \`Freya-nightly-${short}-macos-aarch64.app.zip\` / \`FreyaServer-nightly-${short}-macos-aarch64.app.zip\` and move the app bundle to \`/Applications\`. Because nightly builds are unsigned, remove the quarantine flag once:
 
             \`\`\`sh
             xattr -dr com.apple.quarantine /Applications/Freya.app
@@ -210,7 +214,7 @@ jobs:
           Verify downloads:
           \`\`\`sh
           shasum -a 256 -c SHA256SUMS
-          gh attestation verify Freya-nightly-macos-aarch64.app.zip -R ${GITHUB_REPOSITORY}
+          gh attestation verify Freya-nightly-${short}-macos-aarch64.app.zip -R ${GITHUB_REPOSITORY}
           \`\`\`
           NOTES
           gh release create "$tag" \
