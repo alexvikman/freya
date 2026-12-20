@@ -293,12 +293,20 @@ fn nightly_channel_verifies_with_nightly_key_and_tracks_commit_sha() {
     };
     let releases = serde_json::json!([
         {
-            "tag_name": "nightly",
+            "tag_name": "nightly-2026-12-20-abcdef1-42",
             "target_commitish": "abcdef1234567890abcdef1234567890abcdef12",
             "published_at": "2026-12-20T00:00:00Z",
             "prerelease": true,
             "html_url": "https://example.com/nightly",
             "assets": [asset("n", &file), asset("n", "SHA256SUMS"), asset("n", "SHA256SUMS.sig")]
+        },
+        {
+            "tag_name": "nightly-2026-12-19-1111111-41",
+            "target_commitish": "1111111234567890abcdef1234567890abcdef12",
+            "published_at": "2026-12-19T12:00:00Z",
+            "prerelease": true,
+            "html_url": "https://example.com/nightly-old",
+            "assets": []
         },
         {
             "tag_name": "v0.5.2",

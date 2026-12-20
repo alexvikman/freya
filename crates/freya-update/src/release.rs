@@ -49,16 +49,21 @@ pub struct Asset {
 }
 
 impl Release {
-    /// Whether this release is the rolling `nightly` pre-release.
+    /// Whether this release is a rolling nightly pre-release (`nightly` or `nightly-...`).
     pub fn is_nightly(&self) -> bool {
-        self.tag_name == "nightly"
+        self.tag_name == "nightly" || self.tag_name.starts_with("nightly-")
     }
 
-    /// The first 7 lowercase hex characters of `target_commitish` for a nightly release.
+    /// The first 7 lowercase hex characters of `target_commitish` for a nightly release,
+    /// falling back to a 7-char hex segment in `nightly-YYYY-MM-DD-<sha>` tags.
     pub fn nightly_short_sha(&self) -> Option<String> {
-        let sha = self.target_commitish.trim();
-        (sha.len() >= 7 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
-            .then(|| sha[..7].to_ascii_lowercase())
+        if let Some(short) = short_sha(&self.target_commitish) {
+            return Some(short);
+        }
+        self.tag_name
+            .strip_prefix("nightly-")?
+            .split('-')
+            .find_map(|part| (part.len() == 7).then(|| short_sha(part)).flatten())
     }
 
     /// `0.2.0` for the tag `v0.2.0`, or `"nightly"` for the nightly tag (used for asset naming).
@@ -199,7 +204,14 @@ pub fn latest_for(
     if channel == UpdateChannel::Stable {
         return Ok(stable);
     }
-    let nightly = releases.into_iter().find(|r| !r.draft && r.is_nightly());
+    let nightly = releases
+        .into_iter()
+        .filter(|r| !r.draft && r.is_nightly())
+        .max_by(|a, b| {
+            a.published_at
+                .cmp(&b.published_at)
+                .then_with(|| a.tag_name.cmp(&b.tag_name))
+        });
     Ok(match (nightly, stable) {
         (Some(n), Some(s)) => {
             if !s.published_at.is_empty()
