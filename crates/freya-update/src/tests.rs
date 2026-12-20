@@ -293,12 +293,20 @@ fn nightly_channel_verifies_with_nightly_key_and_tracks_commit_sha() {
     };
     let releases = serde_json::json!([
         {
-            "tag_name": "nightly",
+            "tag_name": "nightly-20261220-125530-abcdef1",
             "target_commitish": "abcdef1234567890abcdef1234567890abcdef12",
-            "published_at": "2026-12-01T00:00:00Z",
+            "published_at": "2026-12-20T12:55:30Z",
             "prerelease": true,
             "html_url": "https://example.com/nightly",
             "assets": [asset("n", &file), asset("n", "SHA256SUMS"), asset("n", "SHA256SUMS.sig")]
+        },
+        {
+            "tag_name": "nightly-20261220-090000-1111111",
+            "target_commitish": "1111111234567890abcdef1234567890abcdef12",
+            "published_at": "2026-12-20T09:00:00Z",
+            "prerelease": true,
+            "html_url": "https://example.com/nightly-old",
+            "assets": []
         },
         {
             "tag_name": "v0.5.2",
@@ -406,7 +414,7 @@ fn cross_channel_signatures_and_missing_keys_fail_closed() {
         };
         let releases = serde_json::json!([
             {
-                "tag_name": "nightly",
+                "tag_name": "nightly-20261220-125530-deadbee",
                 "target_commitish": "deadbeef1234567890",
                 "prerelease": true,
                 "html_url": "https://example.com/nightly",

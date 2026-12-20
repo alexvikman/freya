@@ -49,14 +49,14 @@ pub struct Asset {
 }
 
 impl Release {
-    /// Whether this release is the rolling `nightly` pre-release.
+    /// Whether this release is a nightly pre-release (`nightly` or `nightly-YYYYMMDD-HHMMSS-<sha>`).
     pub fn is_nightly(&self) -> bool {
-        self.tag_name == "nightly"
+        self.tag_name == "nightly" || self.tag_name.starts_with("nightly-")
     }
 
-    /// The first 7 lowercase hex characters of `target_commitish` for the rolling nightly release.
+    /// The first 7 lowercase hex characters of the commit targeted by a nightly release.
     pub fn nightly_short_sha(&self) -> Option<String> {
-        short_sha(&self.target_commitish)
+        parse_nightly_tag(&self.tag_name, &self.target_commitish).map(|(_, commit)| commit)
     }
 
     /// `0.2.0` for the tag `v0.2.0`, or `"nightly"` for the nightly tag (used for asset naming).
@@ -177,14 +177,36 @@ pub fn agent() -> ureq::Agent {
         .into()
 }
 
+/// Parses a versioned immutable nightly tag (`nightly-YYYYMMDD-HHMMSS-<sha>`) or legacy `nightly`
+/// tag into a deterministic lexicographical sort key and 7-char lowercase commit SHA.
+fn parse_nightly_tag(tag: &str, target_commitish: &str) -> Option<(String, String)> {
+    if tag == "nightly" {
+        return Some(("0".to_owned(), short_sha(target_commitish)?));
+    }
+    let rest = tag.strip_prefix("nightly-")?;
+    let mut parts = rest.split('-');
+    let date = parts.next()?;
+    let time = parts.next()?;
+    let commit_part = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let is_digits = |s: &str, len: usize| s.len() == len && s.bytes().all(|b| b.is_ascii_digit());
+    if !is_digits(date, 8) || !is_digits(time, 6) {
+        return None;
+    }
+    let commit = short_sha(commit_part)?;
+    Some((format!("1-{date}-{time}"), commit))
+}
+
 /// Selects the candidate release for `channel` from a list of GitHub Releases, leaving out drafts.
 ///
 /// - [`UpdateChannel::Stable`] picks only the highest published semver tag (`vX.Y.Z`) that is not a
 ///   pre-release.
-/// - [`UpdateChannel::Nightly`] always picks the rolling `nightly` release when one exists (never
-///   comparing `published_at` against stable releases, because in-place updates keep `published_at`
-///   fixed and manually approved stable releases may be published after newer `main` commits),
-///   falling back to the latest stable release only if no `nightly` release exists.
+/// - [`UpdateChannel::Nightly`] always picks the newest published nightly pre-release ordered
+///   deterministically by its versioned tag timestamp (`nightly-YYYYMMDD-HHMMSS-<sha>`, never
+///   comparing `published_at` against stable releases). It falls back to the latest stable release
+///   only when no published nightly release exists at all.
 pub(crate) fn select_release(releases: &[Release], channel: UpdateChannel) -> Option<Release> {
     let stable = releases
         .iter()
@@ -194,11 +216,21 @@ pub(crate) fn select_release(releases: &[Release], channel: UpdateChannel) -> Op
     if channel == UpdateChannel::Stable {
         return stable;
     }
-    let nightly = releases
+    let nightlies: Vec<&Release> = releases
         .iter()
-        .find(|r| !r.draft && r.is_nightly())
-        .cloned();
-    nightly.or(stable)
+        .filter(|r| !r.draft && r.is_nightly())
+        .collect();
+    if !nightlies.is_empty() {
+        return nightlies
+            .into_iter()
+            .filter_map(|r| {
+                let (order, _) = parse_nightly_tag(&r.tag_name, &r.target_commitish)?;
+                Some((order, r))
+            })
+            .max_by(|(a, _), (b, _)| a.cmp(b))
+            .map(|(_, r)| r.clone());
+    }
+    stable
 }
 
 /// The newest published release for `channel`, leaving out drafts.
@@ -400,29 +432,58 @@ mod tests {
     }
 
     #[test]
-    fn nightly_channel_prefers_nightly_even_when_stable_has_newer_published_at() {
-        // An in-place rolling nightly keeps its original published_at, while a manually approved
-        // stable release can have a much newer published_at. Nightly must still pick nightly.
+    fn nightly_channel_prefers_newest_versioned_nightly_even_when_stable_has_newer_published_at() {
+        // Manually approved stable releases can carry a newer published_at than nightly builds.
+        // Nightly must still pick the newest versioned nightly ordered by tag timestamp.
         let releases = vec![
             make_release("v0.5.3", "", "2026-12-21T12:00:00Z", false, false),
             make_release(
-                "nightly",
+                "nightly-20261220-090000-1111111",
+                "1111111234567890abcdef1234567890abcdef12",
+                "2026-12-20T09:00:00Z",
+                false,
+                true,
+            ),
+            make_release(
+                "nightly-20261220-125530-abcdef1",
                 "abcdef1234567890abcdef1234567890abcdef12",
-                "2026-12-01T00:00:00Z",
+                "2026-12-20T12:55:30Z",
+                false,
+                true,
+            ),
+            make_release(
+                "nightly",
+                "0000000234567890abcdef1234567890abcdef12",
+                "2026-12-21T23:59:59Z",
                 false,
                 true,
             ),
         ];
         let picked = select_release(&releases, UpdateChannel::Nightly).unwrap();
-        assert_eq!(picked.tag_name, "nightly");
+        assert_eq!(picked.tag_name, "nightly-20261220-125530-abcdef1");
         assert_eq!(picked.display_version(), "nightly-abcdef1");
+    }
+
+    #[test]
+    fn nightly_channel_does_not_fall_back_to_stable_on_unparseable_nightly_tag() {
+        let releases = vec![
+            make_release("v0.5.3", "", "2026-12-20T00:00:00Z", false, false),
+            make_release(
+                "nightly-invalid",
+                "main",
+                "2026-12-20T00:00:00Z",
+                false,
+                true,
+            ),
+        ];
+        assert!(select_release(&releases, UpdateChannel::Nightly).is_none());
     }
 
     #[test]
     fn nightly_channel_falls_back_to_stable_only_when_no_published_nightly_exists() {
         let releases = vec![
             make_release(
-                "nightly",
+                "nightly-20261220-125530-abcdef1",
                 "abcdef1234567",
                 "2026-12-20T00:00:00Z",
                 true,
@@ -439,7 +500,7 @@ mod tests {
     fn channel_switching_offers_updates_in_both_directions_even_when_semver_matches() {
         let stable = make_release("v0.5.3", "", "2026-12-21T00:00:00Z", false, false);
         let nightly = make_release(
-            "nightly",
+            "nightly-20261220-125530-abcdef1",
             "abcdef1234567890abcdef1234567890abcdef12",
             "2026-12-01T00:00:00Z",
             false,

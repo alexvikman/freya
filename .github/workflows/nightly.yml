@@ -183,7 +183,7 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: artifacts/SHA256SUMS
-      - name: Publish rolling nightly pre-release
+      - name: Publish immutable nightly pre-release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -192,8 +192,10 @@ jobs:
         run: |
           short="${SHA::7}"
           build_date="$(date -u +%Y-%m-%d)"
+          tag_stamp="$(date -u +%Y%m%d-%H%M%S)"
+          tag="nightly-${tag_stamp}-${short}"
           cat > notes.md <<NOTES
-          Automatic nightly build of \`main\` at \`${short}\` (run ${RUN_NUMBER}). Updated in place on every push to \`main\`.
+          Automatic nightly build of \`main\` at \`${short}\` (run ${RUN_NUMBER}). Published as an immutable pre-release on every push to \`main\`.
 
           Opt in to automatic nightly updates in **Settings → General → Updates** (client) or **Settings → Server → Updates** (server), or install manually:
 
@@ -211,30 +213,34 @@ jobs:
           gh attestation verify Freya-nightly-macos-aarch64.app.zip -R ${GITHUB_REPOSITORY}
           \`\`\`
           NOTES
-          if gh release view nightly --repo "$GH_REPO" >/dev/null 2>&1; then
-            if gh api "repos/${GH_REPO}/git/refs/tags/nightly" >/dev/null 2>&1; then
-              gh api -X PATCH "repos/${GH_REPO}/git/refs/tags/nightly" -f sha="$SHA" -F force=true >/dev/null
-            else
-              gh api -X POST "repos/${GH_REPO}/git/refs" -f ref="refs/tags/nightly" -f sha="$SHA" >/dev/null
-            fi
-            gh release upload nightly \
-              --repo "$GH_REPO" \
-              --clobber \
-              artifacts/*
-            gh release edit nightly \
-              --repo "$GH_REPO" \
-              --tag nightly \
-              --target "$SHA" \
-              --draft=false \
-              --prerelease \
-              --title "Nightly ${build_date} (${short})" \
-              --notes-file notes.md
-          else
-            gh release create nightly \
-              --repo "$GH_REPO" \
-              artifacts/* \
-              --target "$SHA" \
-              --prerelease \
-              --title "Nightly ${build_date} (${short})" \
-              --notes-file notes.md
-          fi
+          gh release create "$tag" \
+            artifacts/* \
+            --repo "$GH_REPO" \
+            --target "$SHA" \
+            --prerelease \
+            --title "Nightly ${build_date} (${short})" \
+            --notes-file notes.md
+
+          # Prune legacy `nightly` or non-timestamped `nightly-YYYY-MM-DD-*` pre-releases once the
+          # new versioned immutable nightly is live.
+          gh api --paginate "repos/${GH_REPO}/releases?per_page=100" \
+            --jq '.[] | select(.prerelease == true and (.tag_name == "nightly" or (.tag_name | test("^nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}-")))) | "\(.id)\t\(.tag_name)"' \
+            | while IFS=$'\t' read -r rel_id old_tag; do
+                [ -n "$rel_id" ] || continue
+                echo "Pruning legacy nightly release ${old_tag} (id ${rel_id})..."
+                gh api -X DELETE "repos/${GH_REPO}/releases/${rel_id}" || true
+                gh api -X DELETE "repos/${GH_REPO}/git/refs/tags/${old_tag}" || true
+              done
+
+          # Keep the newly published nightly plus 1 previous nightly so in-flight downloads do not 404.
+          gh api --paginate "repos/${GH_REPO}/releases?per_page=100" \
+            --jq '.[] | select(.prerelease == true and (.tag_name | test("^nightly-[0-9]{8}-[0-9]{6}-"))) | "\(.tag_name)\t\(.id)"' \
+            | LC_ALL=C sort -r \
+            | awk -v current="$tag" '$1 != current' \
+            | tail -n +2 \
+            | while IFS=$'\t' read -r old_tag rel_id; do
+                [ -n "$rel_id" ] || continue
+                echo "Pruning old nightly release ${old_tag} (id ${rel_id})..."
+                gh api -X DELETE "repos/${GH_REPO}/releases/${rel_id}" || true
+                gh api -X DELETE "repos/${GH_REPO}/git/refs/tags/${old_tag}" || true
+              done
