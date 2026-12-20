@@ -53,7 +53,8 @@ export component WelcomeView inherits Rectangle {
                     Text {
                         text: "Welcome to Freya";
                         font-size: 32px;
-                        font-weight: 800;
+                        font-weight: 600;
+                        letter-spacing: -0.7px;
                         color: Theme.text;
                     }
                     Text {
@@ -151,7 +152,8 @@ component RecentRowView inherits Rectangle {
         y: parent.height - self.height - 8px;
         text: entry.title;
         font-size: 22px;
-        font-weight: 800;
+        font-weight: 600;
+        letter-spacing: -0.4px;
         color: Theme.text;
     }
     touch := TouchArea {
@@ -227,8 +229,9 @@ export component RecentsView inherits Rectangle {
 
         Text {
             text: "Recents";
-            font-size: 32px;
-            font-weight: 800;
+            font-size: 27px;
+            font-weight: 600;
+            letter-spacing: -0.6px;
             color: Theme.text;
         }
         HorizontalLayout {
@@ -286,8 +289,9 @@ export component ActivityView inherits Rectangle {
 
         Text {
             text: "Activity";
-            font-size: 32px;
-            font-weight: 800;
+            font-size: 27px;
+            font-weight: 600;
+            letter-spacing: -0.6px;
             color: Theme.text;
         }
         HorizontalLayout {

@@ -229,8 +229,9 @@ export component SettingsPage inherits ScrollView {
 
         if root.title != "": Text {
             text: root.title;
-            font-size: 28px;
-            font-weight: 800;
+            font-size: 27px;
+            font-weight: 600;
+            letter-spacing: -0.6px;
             color: Theme.text;
         }
         @children
@@ -273,8 +274,9 @@ export component SettingsView inherits Rectangle {
 
             Text {
                 text: "Settings";
-                font-size: 28px;
-                font-weight: 800;
+                font-size: 27px;
+                font-weight: 600;
+                letter-spacing: -0.6px;
                 color: Theme.text;
             }
             VerticalLayout {

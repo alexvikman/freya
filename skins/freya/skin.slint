@@ -1,5 +1,10 @@
 // The built-in Freya skin: top-level window composing the views, chrome, dialogs, and shortcuts.
 
+import "./fonts/Inter-Regular.ttf";
+import "./fonts/Inter-Medium.ttf";
+import "./fonts/Inter-SemiBold.ttf";
+import "./fonts/Inter-Bold.ttf";
+
 import { Player, Playlist, Playlists, Library, App, Updates, Server, PlaybackState, Shortcuts } from "@freya/v1.slint";
 import { Stage, Theme, Icons } from "theme.slint";
 import { Icon, DialogFocus, TitleBarArea, DialogScrim } from "controls.slint";
@@ -25,6 +30,7 @@ export component FreyaSkin inherits Window {
     min-width: 760px;
     min-height: 520px;
     background: Theme.base;
+    default-font-family: "Inter";
     default-font-size: 15px;
     forward-focus: shortcuts;
     // On Windows the skin draws the window buttons itself, without the system's frame.

@@ -866,7 +866,8 @@ component ArtistPageHead inherits Rectangle {
                         font-size: root.page.name.character-count <= 14 ? 84px
                             : root.page.name.character-count <= 24 ? 60px
                             : 42px;
-                        font-weight: 900;
+                        font-weight: 700;
+                        letter-spacing: -1.4px;
                         color: #ffffff;
                         overflow: elide;
                     }
@@ -1281,7 +1282,8 @@ component AlbumPageHead inherits Rectangle {
                             : root.page.title.character-count <= 24 ? 56px
                             : root.page.title.character-count <= 40 ? 40px
                             : 30px;
-                        font-weight: 900;
+                        font-weight: 700;
+                        letter-spacing: -1.2px;
                         color: #ffffff;
                         overflow: elide;
                     }
@@ -1950,7 +1952,8 @@ component TopResult inherits Rectangle {
         Text {
             text: root.entry.title;
             font-size: 30px;
-            font-weight: 800;
+            font-weight: 600;
+            letter-spacing: -0.6px;
             color: Theme.text;
             overflow: elide;
         }
@@ -2968,7 +2971,7 @@ export component LibraryPanel inherits FocusScope {
         width: max(0, root.width / 2 - self.x);
         height: root.title-bar-height;
         alignment: center;
-        spacing: 2px;
+        spacing: 3px;
 
         Rectangle {
             height: titled-text.preferred-height;
@@ -2976,8 +2979,9 @@ export component LibraryPanel inherits FocusScope {
             titled-text := Text {
                 width: parent.width;
                 text: Library.title;
-                font-size: 28px;
-                font-weight: 800;
+                font-size: 27px;
+                font-weight: 600;
+                letter-spacing: -0.6px;
                 color: root.discography-filters-shown && titled-touch.has-hover ? Theme.accent-text : Theme.text;
                 overflow: elide;
             }
