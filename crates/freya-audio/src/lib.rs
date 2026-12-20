@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! The Freya audio engine.
 //!
 //! [`Player`] decodes files on a background thread and plays them through the default output

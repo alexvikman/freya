@@ -5,7 +5,7 @@
 set -eu
 
 if [ "$(id -u)" = 0 ]; then
-    cargo build --release -p freya
+    cargo build --locked --release -p freya
     chmod 777 /out
     exec su tester -s /bin/sh -c "sh $0"
 fi

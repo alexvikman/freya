@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Reading music files as samples: the formats and decoders Freya knows, Symphonia's with
 //! Opus from libopus and Monkey's Audio of our own, and adapting what they give to another
 //! number of channels or another rate.

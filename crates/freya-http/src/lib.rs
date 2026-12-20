@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! A small HTTP/1.1 server, over TLS or not: each connection on a thread of its own, its
 //! requests read with `httparse`, answered by a handler. Enough for Freya's clients: requests
 //! with a body of a known length, answers of a known length or streamed in chunks, and

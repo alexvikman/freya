@@ -168,9 +168,7 @@ jobs:
           restore-keys: |
             nightly-macos-v2-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
       - name: cargo-packager
-        run: >-
-          command -v cargo-packager >/dev/null ||
-          cargo install cargo-packager --locked --version "$CARGO_PACKAGER_VERSION"
+        run: sh ci/install-cargo-packager.sh
       - name: Build and package macOS nightly bundles
         env:
           FREYA_NIGHTLY_COMMIT: ${{ github.sha }}
@@ -229,9 +227,7 @@ jobs:
           restore-keys: |
             nightly-windows-v2-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
       - name: cargo-packager
-        run: >-
-          command -v cargo-packager >/dev/null ||
-          cargo install cargo-packager --locked --version "$CARGO_PACKAGER_VERSION"
+        run: sh ci/install-cargo-packager.sh
       - name: Build and package Windows nightly bundles
         env:
           FREYA_NIGHTLY_COMMIT: ${{ github.sha }}

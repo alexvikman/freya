@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Freya Server's media library: the music's tracks, albums, artists, plays, favourites and
 //! playlists in SQLite, the scans that keep it in line with the music's folders, and what is
 //! fetched online for it. Freya, the player, has none of it: it asks the server.

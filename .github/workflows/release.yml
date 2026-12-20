@@ -95,7 +95,7 @@ jobs:
         # The version in rust-toolchain.toml.
         run: rustup toolchain install
       - name: cargo-packager
-        run: cargo install cargo-packager --locked --version "$CARGO_PACKAGER_VERSION"
+        run: sh ci/install-cargo-packager.sh
       - name: Build
         # Freya's Last.fm API key, for scrobbling (see docs/RELEASING.md); only this step sees it.
         env:
@@ -181,7 +181,7 @@ jobs:
         # The version in rust-toolchain.toml.
         run: rustup toolchain install
       - name: cargo-packager
-        run: cargo install cargo-packager --locked --version "$CARGO_PACKAGER_VERSION"
+        run: sh ci/install-cargo-packager.sh
       - name: AppImage tools, pinned and checked
         run: ci/appimage-tools.sh
       - name: Package, smoke test and name the packages
@@ -227,7 +227,7 @@ jobs:
         # The version in rust-toolchain.toml.
         run: rustup toolchain install
       - name: cargo-packager
-        run: cargo install cargo-packager --locked --version "$CARGO_PACKAGER_VERSION"
+        run: sh ci/install-cargo-packager.sh
       - name: Package
         # Freya's Last.fm API key, for scrobbling (see docs/RELEASING.md); only this step sees it.
         env:

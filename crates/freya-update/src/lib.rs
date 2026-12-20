@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Updates for Freya and Freya Server: each looks for a newer release of itself, tells its user,
 //! and installs it only when they say so. Checking and downloading run on a thread of their
 //! own; the program polls for news.
