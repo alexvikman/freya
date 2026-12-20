@@ -23,7 +23,9 @@ env:
   CARGO_PACKAGER_VERSION: 0.11.8
 
 jobs:
+  # Release commits (vX.Y.Z) already run full cache-free CI and platform builds via release.yml.
   ci:
+    if: ${{ github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message, 'Release ') }}
     uses: ./.github/workflows/ci.yml
 
   nightly-macos:
