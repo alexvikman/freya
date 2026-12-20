@@ -646,8 +646,6 @@ export component Sidebar inherits Rectangle {
     callback show-section(string);
     /// The note that an update is available was clicked.
     callback show-update();
-    /// The note that a server update is available or in progress was clicked.
-    callback show-server-update();
     /// An item of the app's menu chosen.
     callback menu-action(string);
     /// As high as the toolbar beside it, so the panels below them start level.
@@ -678,136 +676,104 @@ export component Sidebar inherits Rectangle {
             border-radius: 8px;
             clip: true;
 
-        ScrollView {
-            width: 100%;
-            height: 100%;
-            content-width: self.visible-width;
-
             VerticalLayout {
-                padding: 10px;
-                padding-top: 6px;
-                spacing: 2px;
-                alignment: start;
+                ScrollView {
+                    vertical-stretch: 1;
+                    content-width: self.visible-width;
 
-                SidebarHeading { text: "Library"; }
-                SidebarItem {
-                    icon: Icons.album;
-                    text: "Albums";
-                    selected: root.view == "library" && Library.section == "albums";
-                    clicked => { root.show-section("albums"); }
+                    VerticalLayout {
+                        padding: 10px;
+                        padding-top: 6px;
+                        spacing: 2px;
+                        alignment: start;
+
+                        SidebarHeading { text: "Library"; }
+                        SidebarItem {
+                            icon: Icons.album;
+                            text: "Albums";
+                            selected: root.view == "library" && Library.section == "albums";
+                            clicked => { root.show-section("albums"); }
+                        }
+                        SidebarItem {
+                            icon: Icons.artist;
+                            text: "Artists";
+                            selected: root.view == "library" && Library.section == "artists";
+                            clicked => { root.show-section("artists"); }
+                        }
+                        SidebarItem {
+                            icon: Icons.genre;
+                            text: "Genres";
+                            selected: root.view == "library" && Library.section == "genres";
+                            clicked => { root.show-section("genres"); }
+                        }
+                        SidebarItem {
+                            icon: Icons.playlist;
+                            text: "Playlists";
+                            selected: (root.view == "library" && Library.section == "playlists") || root.view == "playlist";
+                            clicked => { root.show-section("playlists"); }
+                        }
+                        SidebarHeading { text: "Radio"; }
+                        SidebarItem {
+                            icon: Icons.radio;
+                            text: "Stations";
+                            selected: root.view == "radio";
+                            clicked => { root.selected("radio"); }
+                        }
+                        SidebarHeading { text: "Queue"; }
+                        SidebarItem {
+                            icon: Icons.queue;
+                            text: "Up Next";
+                            badge: Playlist.rows.length > 0 ? "" + Playlist.rows.length : "";
+                            selected: root.view == "queue";
+                            clicked => { root.selected("queue"); }
+                        }
+                        SidebarHeading { text: "Sound"; }
+                        SidebarItem {
+                            icon: Icons.spectrum;
+                            text: "Visualizer";
+                            selected: root.view == "visualizer";
+                            clicked => { root.selected("visualizer"); }
+                        }
+                        SidebarItem {
+                            icon: Icons.sliders;
+                            text: "Equalizer";
+                            selected: root.view == "equalizer";
+                            clicked => { root.selected("equalizer"); }
+                        }
+                    }
                 }
-                SidebarItem {
-                    icon: Icons.artist;
-                    text: "Artists";
-                    selected: root.view == "library" && Library.section == "artists";
-                    clicked => { root.show-section("artists"); }
-                }
-                SidebarItem {
-                    icon: Icons.genre;
-                    text: "Genres";
-                    selected: root.view == "library" && Library.section == "genres";
-                    clicked => { root.show-section("genres"); }
-                }
-                SidebarItem {
-                    icon: Icons.playlist;
-                    text: "Playlists";
-                    selected: (root.view == "library" && Library.section == "playlists") || root.view == "playlist";
-                    clicked => { root.show-section("playlists"); }
-                }
-                SidebarHeading { text: "Radio"; }
-                SidebarItem {
-                    icon: Icons.radio;
-                    text: "Stations";
-                    selected: root.view == "radio";
-                    clicked => { root.selected("radio"); }
-                }
-                SidebarHeading { text: "Queue"; }
-                SidebarItem {
-                    icon: Icons.queue;
-                    text: "Up Next";
-                    badge: Playlist.rows.length > 0 ? "" + Playlist.rows.length : "";
-                    selected: root.view == "queue";
-                    clicked => { root.selected("queue"); }
-                }
-                SidebarHeading { text: "Sound"; }
-                SidebarItem {
-                    icon: Icons.spectrum;
-                    text: "Visualizer";
-                    selected: root.view == "visualizer";
-                    clicked => { root.selected("visualizer"); }
-                }
-                SidebarItem {
-                    icon: Icons.sliders;
-                    text: "Equalizer";
-                    selected: root.view == "equalizer";
-                    clicked => { root.selected("equalizer"); }
+                if Updates.state == "available" || Updates.state == "downloading": VerticalLayout {
+                    padding: 10px;
+                    padding-top: 0;
+
+                    Rectangle {
+                        height: 34px;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: Theme.divider;
+                        background: pill-touch.has-hover ? Theme.hover : Theme.surface;
+                        accessible-role: button;
+                        accessible-label: pill-text.text;
+                        accessible-action-default => { root.show-update(); }
+
+                        pill-text := Text {
+                            x: 12px;
+                            width: parent.width - 24px;
+                            text: Updates.state == "downloading" ? "Downloading Freya " + Updates.version + "…"
+                                : "Freya " + Updates.version + " is available";
+                            font-size: 13px;
+                            font-weight: 600;
+                            color: Theme.accent-text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        pill-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.show-update(); }
+                        }
+                    }
                 }
             }
-        }
-        if Server.admin && (Server.update-state == "available" || Server.update-state == "downloading" || Server.update-state == "installed" || Server.update-state == "restarting" || Server.update-state == "updated"): VerticalLayout {
-            padding: 10px;
-            padding-bottom: 0;
-
-            Rectangle {
-                height: 34px;
-                border-radius: 8px;
-                border-width: 1px;
-                border-color: Theme.divider;
-                background: server-pill-touch.has-hover ? Theme.hover : Theme.surface;
-                accessible-role: button;
-                accessible-label: server-pill-text.text;
-                accessible-action-default => { root.show-server-update(); }
-
-                server-pill-text := Text {
-                    x: 12px;
-                    width: parent.width - 24px;
-                    text: Server.update-state == "downloading" ? "Updating server… " + round(Server.update-progress * 100) + "%"
-                        : Server.update-state == "installed" || Server.update-state == "restarting" ? "Restarting server…"
-                        : Server.update-state == "updated" ? "Server updated to " + Server.update-current
-                        : "Server " + Server.update-version + " is available";
-                    font-size: 13px;
-                    font-weight: 600;
-                    color: Theme.accent-text;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-                server-pill-touch := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.show-server-update(); }
-                }
-            }
-        }
-        if Updates.state == "available" || Updates.state == "downloading": VerticalLayout {
-            padding: 10px;
-            padding-bottom: 0;
-
-            Rectangle {
-                height: 34px;
-                border-radius: 8px;
-                border-width: 1px;
-                border-color: Theme.divider;
-                background: pill-touch.has-hover ? Theme.hover : Theme.surface;
-                accessible-role: button;
-                accessible-label: pill-text.text;
-                accessible-action-default => { root.show-update(); }
-
-                pill-text := Text {
-                    x: 12px;
-                    width: parent.width - 24px;
-                    text: Updates.state == "downloading" ? "Downloading Freya " + Updates.version + "…"
-                        : "Freya " + Updates.version + " is available";
-                    font-size: 14px;
-                    font-weight: 600;
-                    color: Theme.accent-text;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-                pill-touch := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.show-update(); }
-                }
-            }
-        }
         }
     }
 }
