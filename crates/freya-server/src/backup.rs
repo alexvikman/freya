@@ -505,9 +505,8 @@ fn read_chunk(input: &mut impl Read) -> std::io::Result<Vec<u8>> {
 /// Opens the sealed backup `from` into the zip `to` with `password`.
 fn unseal(from: &Path, to: &Path, password: &str) -> Result<(), String> {
     let damaged = || "This backup is damaged.".to_owned();
-    let mut input = BufReader::new(
-        freya_media::files::open_regular(from).map_err(|e| io_error(from, &e))?,
-    );
+    let mut input =
+        BufReader::new(freya_media::files::open_regular(from).map_err(|e| io_error(from, &e))?);
     let mut header = [0u8; 8 + 4 + SALT + PREFIX];
     input.read_exact(&mut header).map_err(|_| damaged())?;
     if &header[..8] != MAGIC {

@@ -179,7 +179,9 @@ impl MenuTarget {
 
         let status = actions.update_status();
         let ui = UpdateMenuState::from_status(&status);
-        items.version.setTitle(&NSString::from_str(&ui.version_label));
+        items
+            .version
+            .setTitle(&NSString::from_str(&ui.version_label));
         match ui.action {
             Some((label, enabled)) => {
                 items.update.setTitle(&NSString::from_str(&label));
@@ -200,16 +202,20 @@ impl MenuTarget {
             }
             None => items.update_status.setHidden(true),
         }
-        items.channel_stable.setState(if ui.channel == UpdateChannel::Stable {
-            NSControlStateValueOn
-        } else {
-            NSControlStateValueOff
-        });
-        items.channel_nightly.setState(if ui.channel == UpdateChannel::Nightly {
-            NSControlStateValueOn
-        } else {
-            NSControlStateValueOff
-        });
+        items
+            .channel_stable
+            .setState(if ui.channel == UpdateChannel::Stable {
+                NSControlStateValueOn
+            } else {
+                NSControlStateValueOff
+            });
+        items
+            .channel_nightly
+            .setState(if ui.channel == UpdateChannel::Nightly {
+                NSControlStateValueOn
+            } else {
+                NSControlStateValueOff
+            });
 
         let mtm = MainThreadMarker::from(self);
         if let Some(button) = items.status_item.button(mtm) {
@@ -235,10 +241,7 @@ impl MenuTarget {
                     let title = format!("Freya Server {version} is available");
                     let notes = truncate(status.notes.trim(), 400);
                     let detail = if notes.is_empty() {
-                        format!(
-                            "You are running version {}.",
-                            clean_line(&status.current)
-                        )
+                        format!("You are running version {}.", clean_line(&status.current))
                     } else {
                         format!(
                             "You are running version {}.\n\n{notes}",

@@ -231,12 +231,10 @@ pub fn answer(path: &Path, file: &File, version: &str, quality: Quality) -> Resu
     drop(state);
     let made = Arc::clone(&making);
     let shown = path.display().to_string();
-    let started = std::thread::Builder::new()
-        .name("smaller".into())
-        .spawn({
-            let key = key.clone();
-            move || make(key, plan, &made, &shown)
-        });
+    let started = std::thread::Builder::new().name("smaller".into()).spawn({
+        let key = key.clone();
+        move || make(key, plan, &made, &shown)
+    });
     if let Err(e) = started {
         log::warn!("cannot make a track smaller: {e}");
         let (mut state, _) = smaller();

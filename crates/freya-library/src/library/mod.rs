@@ -761,7 +761,7 @@ impl Library {
         Ok(())
     }
 
-        /// The library's tracks played since `since`, the latest first, each time it was, with
+    /// The library's tracks played since `since`, the latest first, each time it was, with
     /// the playlist it was played from. At most `limit`.
     pub fn history(&self, since: SystemTime, limit: usize) -> Result<Vec<PlayedAt>> {
         let mut query = self.db.prepare_cached(&format!(

@@ -332,13 +332,23 @@ fn show_menu(window: HWND) {
         if !channel_menu.is_null() {
             add(
                 channel_menu,
-                MF_STRING | if ui.channel == UpdateChannel::Stable { MF_CHECKED } else { 0 },
+                MF_STRING
+                    | if ui.channel == UpdateChannel::Stable {
+                        MF_CHECKED
+                    } else {
+                        0
+                    },
                 CHANNEL_STABLE,
                 "Stable",
             );
             add(
                 channel_menu,
-                MF_STRING | if ui.channel == UpdateChannel::Nightly { MF_CHECKED } else { 0 },
+                MF_STRING
+                    | if ui.channel == UpdateChannel::Nightly {
+                        MF_CHECKED
+                    } else {
+                        0
+                    },
                 CHANNEL_NIGHTLY,
                 "Nightly",
             );

@@ -797,9 +797,11 @@ impl Accounts {
             self.save(&kept);
             return granted;
         }
-        if let Some(at) = kept.devices.iter().position(|d| {
-            d.retired.iter().any(|r| same_hash(r, &hash)) || renewed(d)
-        }) {
+        if let Some(at) = kept
+            .devices
+            .iter()
+            .position(|d| d.retired.iter().any(|r| same_hash(r, &hash)) || renewed(d))
+        {
             let gone = kept.devices.remove(at);
             log::warn!(
                 "a used refresh token of {} came again, so it was copied: the device is logged out",
@@ -2449,14 +2451,28 @@ mod tests {
         // An invalid username does not consume the claim ticket before adopting.
         assert!(
             accounts
-                .complete_claim(&ticket, "   ", "correct horse", &challenge(VERIFIER), REDIRECT)
+                .complete_claim(
+                    &ticket,
+                    "   ",
+                    "correct horse",
+                    &challenge(VERIFIER),
+                    REDIRECT
+                )
                 .is_err()
         );
         assert!(accounts.claim_page(&ticket).is_some());
         let granted = accounts
-            .complete_claim(&ticket, "Owner", "correct horse", &challenge(VERIFIER), REDIRECT)
+            .complete_claim(
+                &ticket,
+                "Owner",
+                "correct horse",
+                &challenge(VERIFIER),
+                REDIRECT,
+            )
             .unwrap();
-        let tokens = accounts.redeem(&granted, VERIFIER, REDIRECT, "Mac").unwrap();
+        let tokens = accounts
+            .redeem(&granted, VERIFIER, REDIRECT, "Mac")
+            .unwrap();
         let owner = accounts.caller(&tokens.access).unwrap();
         for _ in 0..MAX_PENDING + 20 {
             let _ = accounts.ticket(&owner);

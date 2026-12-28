@@ -28,6 +28,9 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant: unmaintained (merged into zbus 6), no known flaw; goes when Slint and accesskit move to zbus 6" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names: unmaintained (merged into zbus 6), no known flaw; goes when Slint and accesskit move to zbus 6" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: unmaintained (merged into zbus 6), no known flaw; goes when Slint and accesskit move to zbus 6" },
+    # `zbus` 5: used only on the user's own D-Bus session bus on Linux (never the system bus,
+    # and never by freya-server); same-user processes are outside Freya's threat model.
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5: only used on the user's own session bus on Linux, not the system bus; goes when Slint and accesskit move to zbus 6" },
     # `pin-utils`, via spin_on, which Slint's macros and Skia renderer use.
     { id = "RUSTSEC-2026-0441", reason = "pin-utils: unmaintained (archived), no known flaw; goes when Slint drops spin_on" },
     # `chrono`, via Slint's core (i-slint-core, date handling); Freya does not use it itself.
