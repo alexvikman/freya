@@ -302,7 +302,7 @@ impl Worker {
     }
 
     fn connected(&mut self, user: String, key: String) {
-        if let Err(e) = std::fs::write(self.dir.join(USER_FILE), &user) {
+        if let Err(e) = crate::accounts::write_private(&self.dir.join(USER_FILE), user.as_bytes()) {
             log::warn!("could not keep who is connected to Last.fm: {e}");
         }
         self.queue = Queue::load(Some(self.dir.join(QUEUE_FILE)), &user);

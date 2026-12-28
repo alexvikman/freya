@@ -75,15 +75,7 @@ impl Queue {
         };
         let result = serde_json::to_string(self)
             .map_err(std::io::Error::other)
-            .and_then(|text| {
-                if let Some(dir) = path.parent() {
-                    std::fs::create_dir_all(dir)?;
-                }
-                // Written whole and then renamed, so a crash leaves the old queue or the new.
-                let partial = path.with_extension("json.partial");
-                std::fs::write(&partial, text)?;
-                std::fs::rename(&partial, path)
-            });
+            .and_then(|text| crate::accounts::write_private(path, text.as_bytes()));
         if let Err(e) = result {
             log::warn!("could not keep the Last.fm queue: {e}");
         }

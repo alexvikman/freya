@@ -85,6 +85,8 @@ const INVITE_LASTS: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const LONGEST_USER_NAME: usize = 64;
 /// The most devices a user is logged in on at once.
 const MAX_DEVICES: usize = 64;
+/// The most pending login grants, password tickets, or claim tickets kept in memory at once.
+const MAX_PENDING: usize = 256;
 /// The fewest characters a password has.
 pub const SHORTEST_PASSWORD: usize = 8;
 
@@ -706,6 +708,9 @@ impl Accounts {
         let code = random_hex(32);
         let mut grants = self.grants.lock().unwrap_or_else(|e| e.into_inner());
         grants.retain(|g| g.until > Instant::now());
+        if grants.len() >= MAX_PENDING {
+            grants.remove(0);
+        }
         grants.push(Grant {
             code: sha256(code.as_bytes()),
             user,
@@ -730,7 +735,7 @@ impl Accounts {
         let grant = {
             let mut grants = self.grants.lock().unwrap_or_else(|e| e.into_inner());
             let hash = sha256(code.as_bytes());
-            let at = grants.iter().position(|g| g.code == hash)?;
+            let at = grants.iter().position(|g| same_hash(&g.code, &hash))?;
             grants.swap_remove(at)
         };
         // Compared in constant time, as every secret is, though a challenge is no secret.
@@ -753,7 +758,7 @@ impl Accounts {
         let hash = sha256(token.as_bytes());
         let now = now();
         let mut kept = self.kept();
-        if let Some(at) = kept.devices.iter().position(|d| d.token == hash) {
+        if let Some(at) = kept.devices.iter().position(|d| same_hash(&d.token, &hash)) {
             let device = &mut kept.devices[at];
             if let Some(previous) = device.previous.take() {
                 device.retired.push(previous.token);
@@ -766,7 +771,11 @@ impl Accounts {
             self.save(&kept);
             return granted;
         }
-        let renewed = |d: &Device| d.previous.as_ref().is_some_and(|p| p.token == hash);
+        let renewed = |d: &Device| {
+            d.previous
+                .as_ref()
+                .is_some_and(|p| same_hash(&p.token, &hash))
+        };
         // Its answer was lost, by a computer that slept or a network that dropped it: renewed
         // again, once, within a day, as the tokens it never had were not used either. Later,
         // it is taken for a copy.
@@ -788,11 +797,9 @@ impl Accounts {
             self.save(&kept);
             return granted;
         }
-        if let Some(at) = kept
-            .devices
-            .iter()
-            .position(|d| d.retired.contains(&hash) || renewed(d))
-        {
+        if let Some(at) = kept.devices.iter().position(|d| {
+            d.retired.iter().any(|r| same_hash(r, &hash)) || renewed(d)
+        }) {
             let gone = kept.devices.remove(at);
             log::warn!(
                 "a used refresh token of {} came again, so it was copied: the device is logged out",
@@ -918,6 +925,9 @@ impl Accounts {
         let ticket = random_hex(32);
         let mut claims = self.claims.lock().unwrap_or_else(|e| e.into_inner());
         claims.retain(|c| c.until > Instant::now());
+        if claims.len() >= MAX_PENDING {
+            claims.remove(0);
+        }
         claims.push(ClaimTicket {
             ticket: sha256(ticket.as_bytes()),
             claimed,
@@ -935,7 +945,7 @@ impl Accounts {
             let hash = sha256(ticket.as_bytes());
             let found = claims
                 .iter()
-                .find(|c| c.ticket == hash && c.until > Instant::now())?;
+                .find(|c| same_hash(&c.ticket, &hash) && c.until > Instant::now())?;
             (found.claimed, found.invite.clone())
         };
         let kept = self.kept();
@@ -979,6 +989,11 @@ impl Accounts {
     ) -> Result<String, String> {
         let out_of_date = "This page is out of date. Start again from Freya.";
         let (claim, _) = self.claim_page(ticket).ok_or(out_of_date)?;
+        let validated_name = if claim == Claim::Adopt {
+            Some(user_name(name)?)
+        } else {
+            None
+        };
         if password.chars().count() < SHORTEST_PASSWORD {
             return Err(format!(
                 "A password needs at least {SHORTEST_PASSWORD} characters."
@@ -989,7 +1004,7 @@ impl Accounts {
             let hash = sha256(ticket.as_bytes());
             let at = claims
                 .iter()
-                .position(|c| c.ticket == hash)
+                .position(|c| same_hash(&c.ticket, &hash))
                 .ok_or(out_of_date)?;
             let used = claims.swap_remove(at);
             (used.claimed, used.invite)
@@ -1011,7 +1026,7 @@ impl Accounts {
         let mut reset = false;
         let (user, changed) = match (claimed, claim) {
             (Claimed::Adopt, Claim::Adopt) => {
-                let name = user_name(name)?;
+                let name = validated_name.ok_or(out_of_date)?;
                 let taken = kept
                     .users
                     .iter()
@@ -1064,6 +1079,9 @@ impl Accounts {
         let code = random_hex(32);
         let mut grants = self.grants.lock().unwrap_or_else(|e| e.into_inner());
         grants.retain(|g| g.until > Instant::now());
+        if grants.len() >= MAX_PENDING {
+            grants.remove(0);
+        }
         grants.push(Grant {
             code: sha256(code.as_bytes()),
             user,
@@ -1253,6 +1271,9 @@ impl Accounts {
             .map_or(0, |u| u.changed);
         let mut tickets = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
         tickets.retain(|t| t.until > Instant::now());
+        if tickets.len() >= MAX_PENDING {
+            tickets.remove(0);
+        }
         tickets.push(Ticket {
             ticket: sha256(ticket.as_bytes()),
             user: caller.user,
@@ -1270,7 +1291,7 @@ impl Accounts {
             let hash = sha256(ticket.as_bytes());
             let ticket = tickets
                 .iter()
-                .find(|t| t.ticket == hash && t.until > Instant::now())?;
+                .find(|t| same_hash(&t.ticket, &hash) && t.until > Instant::now())?;
             (ticket.user, ticket.changed)
         };
         let kept = self.kept();
@@ -1316,11 +1337,12 @@ impl Accounts {
             let hash = sha256(ticket.as_bytes());
             let at = tickets
                 .iter()
-                .position(|t| t.ticket == hash)
+                .position(|t| same_hash(&t.ticket, &hash))
                 .ok_or("This page is out of date. Open it again from Freya's settings.")?;
             tickets.swap_remove(at)
         };
         self.set_password(used.user, new, used.changed)?;
+        self.forget_given(used.user);
         if log_out_others {
             let mut kept = self.kept();
             let before = kept.devices.len();
@@ -1641,6 +1663,10 @@ fn sha256(bytes: &[u8]) -> String {
     hex(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref())
 }
 
+fn same_hash(a: &str, b: &str) -> bool {
+    freya_protocol::same_secret(a.as_bytes(), b.as_bytes())
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -1670,7 +1696,7 @@ pub fn write_private(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     let mut out = options.open(&partial)?;
     #[cfg(unix)]
@@ -2413,5 +2439,28 @@ mod tests {
             accounts.caller(&format!("{id}.1.{}", "00".repeat(32))),
             None
         );
+    }
+
+    #[test]
+    fn pending_tickets_are_bounded_and_bad_owner_name_keeps_claim_ticket() {
+        let accounts = Accounts::open(None);
+        let (code, _) = accounts.adoption_code().unwrap();
+        let (ticket, _) = claim_with(&accounts, &code, b"cert").unwrap();
+        // An invalid username does not consume the claim ticket before adopting.
+        assert!(
+            accounts
+                .complete_claim(&ticket, "   ", "correct horse", &challenge(VERIFIER), REDIRECT)
+                .is_err()
+        );
+        assert!(accounts.claim_page(&ticket).is_some());
+        let granted = accounts
+            .complete_claim(&ticket, "Owner", "correct horse", &challenge(VERIFIER), REDIRECT)
+            .unwrap();
+        let tokens = accounts.redeem(&granted, VERIFIER, REDIRECT, "Mac").unwrap();
+        let owner = accounts.caller(&tokens.access).unwrap();
+        for _ in 0..MAX_PENDING + 20 {
+            let _ = accounts.ticket(&owner);
+        }
+        assert_eq!(accounts.tickets.lock().unwrap().len(), MAX_PENDING);
     }
 }

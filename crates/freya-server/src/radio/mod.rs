@@ -346,14 +346,7 @@ impl Shared {
         };
         let written = serde_json::to_vec(kept)
             .map_err(|e| e.to_string())
-            .and_then(|bytes| {
-                if let Some(dir) = file.parent() {
-                    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-                }
-                let partial = file.with_extension("partial");
-                std::fs::write(&partial, bytes).map_err(|e| e.to_string())?;
-                std::fs::rename(&partial, file).map_err(|e| e.to_string())
-            });
+            .and_then(|bytes| crate::accounts::write_private(file, &bytes).map_err(|e| e.to_string()));
         if let Err(e) = written {
             log::warn!(
                 "could not keep the radio directory in {}: {e}",

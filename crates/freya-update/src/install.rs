@@ -239,12 +239,18 @@ impl Target {
         let main_exe = allowed[0];
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip_bytes))
             .context("could not open the Windows update archive")?;
+        archive
+            .validate_header_consistency()
+            .context("the Windows update archive is damaged")?;
 
         let mut extracted: Vec<(&str, Vec<u8>)> = Vec::new();
         for i in 0..archive.len() {
             let mut entry = archive
                 .by_index(i)
                 .context("could not read an entry from the Windows update archive")?;
+            if entry.is_symlink() || entry.is_dir() {
+                continue;
+            }
             let entry_name = entry
                 .name()
                 .context("an entry in the Windows update archive has an invalid name")?;
@@ -255,10 +261,15 @@ impl Target {
             else {
                 continue;
             };
+            const MAX_UNPACKED: u64 = 512 << 20;
             let mut buf = Vec::with_capacity(entry.size().min(128 << 20) as usize);
-            entry
+            (&mut entry)
+                .take(MAX_UNPACKED + 1)
                 .read_to_end(&mut buf)
                 .with_context(|| format!("could not read {name} from the update archive"))?;
+            if buf.len() as u64 > MAX_UNPACKED {
+                bail!("{name} in the update archive is larger than expected");
+            }
             extracted.push((name, buf));
         }
         if !extracted
@@ -509,7 +520,7 @@ fn spawn_windows_msi_upgrade(msi: &Path, exe: &Path) -> Result<()> {
 }
 
 fn remove(path: &Path) -> Result<()> {
-    let result = if path.is_dir() {
+    let result = if path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         std::fs::remove_dir_all(path)
     } else {
         std::fs::remove_file(path)

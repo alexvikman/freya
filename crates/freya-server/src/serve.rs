@@ -295,7 +295,8 @@ fn answer(served: &Served, answers: &Answers, request: Request) -> Response {
         ("POST", "/pictures") => {
             let largest = match request.query_value("largest").map(str::parse::<u32>) {
                 None => None,
-                Some(Ok(largest)) => Some(largest),
+                Some(Ok(0)) => return Response::error(400, "largest must be at least 1"),
+                Some(Ok(largest)) => Some(largest.min(LARGEST_COVER)),
                 Some(Err(e)) => return Response::error(400, e),
             };
             let kept = match largest {
@@ -324,7 +325,7 @@ fn answer(served: &Served, answers: &Answers, request: Request) -> Response {
             {
                 return Response::error(404, "no cover");
             }
-            match library.album_art(&asked.track, asked.largest.min(LARGEST_COVER)) {
+            match library.album_art(&asked.track, asked.largest.clamp(1, LARGEST_COVER)) {
                 Ok(Some(bytes)) => Response::bytes(200, "image/jpeg", bytes),
                 Ok(None) => Response::error(404, "no cover"),
                 Err(e) => Response::error(500, e),
@@ -335,14 +336,15 @@ fn answer(served: &Served, answers: &Answers, request: Request) -> Response {
             let Some(server) = &served.server else {
                 return Response::error(404, "no events here");
             };
-            let events = match server.events() {
-                Ok(events) => events,
+            let (events, guard) = match server.subscribe() {
+                Ok(subscribed) => subscribed,
                 Err(e) => return Response::error(500, e),
             };
             let listener = caller.as_ref().is_some_and(|c| c.role == Role::Listener);
             Response::stream(
                 "application/x-ndjson",
                 Box::new(move |out| {
+                    let _guard = guard;
                     let ends = std::time::Instant::now() + STREAM_LASTS;
                     while std::time::Instant::now() < ends {
                         let line = match events.recv_timeout(HEARTBEAT) {

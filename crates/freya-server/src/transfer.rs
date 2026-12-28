@@ -299,7 +299,7 @@ pub fn import(
 fn read(file: &Path) -> Result<(Export, HashMap<String, Vec<u8>>), String> {
     let not_one = || "This is not an export of a Freya Server.".to_owned();
     let mut zip = zip::ZipArchive::new(BufReader::new(
-        File::open(file).map_err(|e| format!("{}: {e}", file.display()))?,
+        freya_media::files::open_regular(file).map_err(|e| format!("{}: {e}", file.display()))?,
     ))
     .map_err(|_| not_one())?;
     zip.validate_header_consistency()

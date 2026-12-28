@@ -27,7 +27,7 @@ pub fn load(file: &Path) -> (ServerSettings, bool) {
                 file.display(),
                 copy.display()
             );
-            let _ = std::fs::write(copy, &text);
+            let _ = crate::accounts::write_private(&copy, text.as_bytes());
             (ServerSettings::default(), true)
         }
     }

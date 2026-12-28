@@ -638,6 +638,21 @@ impl Service {
 
 impl ServerEvents for Service {
     fn events(&self) -> ApiResult<Receiver<ServiceEvent>> {
+        Ok(self.subscribe_inner().0)
+    }
+
+    fn subscribe(&self) -> ApiResult<(Receiver<ServiceEvent>, Box<dyn Send + Sync>)> {
+        let (events, id) = self.subscribe_inner();
+        let guard = EventGuard {
+            id,
+            listeners: Arc::downgrade(&self.shared.listeners),
+        };
+        Ok((events, Box::new(guard)))
+    }
+}
+
+impl Service {
+    fn subscribe_inner(&self) -> (Receiver<ServiceEvent>, u64) {
         let (tell, events) = sync_channel(EVENTS_WAITING);
         // Told under the state's lock, so nothing it does is missed in between.
         let state = lock(&self.shared.state);
@@ -647,9 +662,27 @@ impl ServerEvents for Service {
             told: listeners.told,
             changes: true,
         });
-        listeners.senders.push(tell);
+        let id = listeners.next_id;
+        listeners.next_id = listeners.next_id.wrapping_add(1);
+        if listeners.senders.len() >= MAX_EVENT_LISTENERS {
+            listeners.senders.remove(0);
+        }
+        listeners.senders.push((id, tell));
         drop(state);
-        Ok(events)
+        (events, id)
+    }
+}
+
+struct EventGuard {
+    id: u64,
+    listeners: std::sync::Weak<Mutex<Listeners>>,
+}
+
+impl Drop for EventGuard {
+    fn drop(&mut self) {
+        if let Some(listeners) = self.listeners.upgrade() {
+            lock(&listeners).senders.retain(|(id, _)| *id != self.id);
+        }
     }
 }
 
@@ -845,6 +878,9 @@ impl LibraryPictures for LocalLibrary {
 /// How many events wait for a listener before it is let go: one that stopped reading them
 /// does not keep them all.
 const EVENTS_WAITING: usize = 1024;
+/// How many event listeners are kept at once, matching the HTTP server's connection cap so an
+/// idle server cannot accumulate senders without bound.
+const MAX_EVENT_LISTENERS: usize = 512;
 
 /// Tells every listener of `event`; those gone, or that let too many wait, are forgotten.
 fn tell_all(listeners: &Mutex<Listeners>, event: ServiceEvent) {
@@ -852,13 +888,14 @@ fn tell_all(listeners: &Mutex<Listeners>, event: ServiceEvent) {
     listeners.told += 1;
     listeners
         .senders
-        .retain(|listener| listener.try_send(event.clone()).is_ok());
+        .retain(|(_, listener)| listener.try_send(event.clone()).is_ok());
 }
 
 /// Who is told what happens, and how many events were told so far.
 #[derive(Default)]
 struct Listeners {
-    senders: Vec<SyncSender<ServiceEvent>>,
+    senders: Vec<(u64, SyncSender<ServiceEvent>)>,
+    next_id: u64,
     told: u64,
 }
 
@@ -1259,6 +1296,20 @@ mod tests {
         drop(service);
         let library = Library::open(&dir.join("library.db")).unwrap();
         assert!(library.all_tracks().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dropped_event_subscriptions_are_removed_immediately() {
+        let dir = temp_dir("events-drop");
+        let service =
+            Service::start(dir.join("library.db"), None, ServiceConfig::default()).unwrap();
+        {
+            let (_events, _guard) = service.subscribe().unwrap();
+            assert_eq!(lock(&service.shared.listeners).senders.len(), 1);
+        }
+        assert_eq!(lock(&service.shared.listeners).senders.len(), 0);
+        drop(service);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

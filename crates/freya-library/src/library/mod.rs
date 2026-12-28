@@ -422,7 +422,7 @@ impl Library {
         ))?;
         let mut tracks = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        for path in paths {
+        for path in paths.iter().take(MOST_TRACKS_UNDER) {
             let Some(path) = path.to_str() else {
                 continue;
             };
@@ -544,7 +544,9 @@ impl Library {
              ORDER BY max(added) DESC, album COLLATE NOCASE
              LIMIT ?1",
         )?;
-        query.query_map([limit as i64], album_from_row)?.collect()
+        query
+            .query_map([sql_limit(limit)], album_from_row)?
+            .collect()
     }
 
     /// The tracks played last, the latest first. At most `limit`.
@@ -568,7 +570,7 @@ impl Library {
              LIMIT ?1"
         ))?;
         query
-            .query_map([limit as i64], |row| {
+            .query_map([sql_limit(limit)], |row| {
                 Ok(AlbumPlayed {
                     album: album_from_row(row)?,
                     plays: row.get(5)?,
@@ -589,7 +591,7 @@ impl Library {
              LIMIT ?1"
         ))?;
         query
-            .query_map([limit as i64], |row| {
+            .query_map([sql_limit(limit)], |row| {
                 Ok(Played {
                     track: track_from_row(row)?,
                     plays: row.get(12)?,
@@ -628,7 +630,7 @@ impl Library {
              LIMIT ?2",
         )?;
         let genres = query
-            .query_map(params![artist, genres as i64], |row| row.get(0))?
+            .query_map(params![artist, sql_limit(genres)], |row| row.get(0))?
             .collect::<Result<_>>()?;
         Ok(ArtistSummary {
             albums,
@@ -648,7 +650,7 @@ impl Library {
              LIMIT ?2"
         ))?;
         query
-            .query_map(params![artist, limit as i64], |row| {
+            .query_map(params![artist, sql_limit(limit)], |row| {
                 Ok(Played {
                     track: track_from_row(row)?,
                     plays: row.get(12)?,
@@ -667,7 +669,7 @@ impl Library {
              LIMIT ?2"
         ))?;
         query
-            .query_map(params![genre, limit as i64], |row| {
+            .query_map(params![genre, sql_limit(limit)], |row| {
                 Ok(Played {
                     track: track_from_row(row)?,
                     plays: row.get(12)?,
@@ -691,7 +693,7 @@ impl Library {
              LIMIT ?2"
         ))?;
         query
-            .query_map(params![pattern, limit as i64], track_from_row)?
+            .query_map(params![pattern, sql_limit(limit)], track_from_row)?
             .collect()
     }
 
@@ -759,7 +761,7 @@ impl Library {
         Ok(())
     }
 
-    /// The library's tracks played since `since`, the latest first, each time it was, with
+        /// The library's tracks played since `since`, the latest first, each time it was, with
     /// the playlist it was played from. At most `limit`.
     pub fn history(&self, since: SystemTime, limit: usize) -> Result<Vec<PlayedAt>> {
         let mut query = self.db.prepare_cached(&format!(
@@ -771,7 +773,7 @@ impl Library {
              LIMIT ?2"
         ))?;
         query
-            .query_map(params![epoch_millis(since), limit as i64], |row| {
+            .query_map(params![epoch_millis(since), sql_limit(limit)], |row| {
                 Ok(PlayedAt {
                     track: track_from_row(row)?,
                     at: from_epoch_millis(row.get(12)?),
@@ -788,7 +790,7 @@ impl Library {
              WHERE played >= ?1 ORDER BY played DESC LIMIT ?2",
         )?;
         query
-            .query_map(params![epoch_millis(since), limit as i64], |row| {
+            .query_map(params![epoch_millis(since), sql_limit(limit)], |row| {
                 Ok(StationPlayed {
                     name: row.get(0)?,
                     url: row.get(1)?,
@@ -810,7 +812,7 @@ impl Library {
              LIMIT ?2",
         )?;
         query
-            .query_map(params![epoch_millis(since), limit as i64], |row| {
+            .query_map(params![epoch_millis(since), sql_limit(limit)], |row| {
                 Ok(AlbumAdded {
                     album: album_from_row(row)?,
                     at: from_epoch_millis(row.get(5)?),
@@ -830,7 +832,7 @@ impl Library {
              LIMIT ?1",
         )?;
         query
-            .query_map([limit as i64], |row| {
+            .query_map([sql_limit(limit)], |row| {
                 Ok(PlaylistPlayed {
                     name: row.get(0)?,
                     plays: row.get(1)?,
@@ -1049,6 +1051,12 @@ fn album_from_row(row: &Row<'_>) -> rusqlite::Result<Album> {
         tracks: row.get(3)?,
         track: PathBuf::from(row.get::<_, String>(4)?),
     })
+}
+
+/// Clamps a caller-supplied `LIMIT` so values above `i64::MAX` never wrap negative (which
+/// SQLite interprets as unlimited).
+fn sql_limit(limit: usize) -> i64 {
+    i64::try_from(limit).unwrap_or(i64::MAX)
 }
 
 fn from_millis(ms: i64) -> Duration {

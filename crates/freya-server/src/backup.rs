@@ -240,7 +240,7 @@ pub fn prepare_restore(file: &Path, password: Option<&str>, data: &Path) -> Resu
         file.to_owned()
     };
     let mut zip = zip::ZipArchive::new(BufReader::new(
-        File::open(&zipped).map_err(|e| io_error(&zipped, &e))?,
+        freya_media::files::open_regular(&zipped).map_err(|e| io_error(&zipped, &e))?,
     ))
     .map_err(|_| "This is not a backup of a Freya Server.".to_owned())?;
     zip.validate_header_consistency()
@@ -268,6 +268,9 @@ pub fn prepare_restore(file: &Path, password: Option<&str>, data: &Path) -> Resu
         // keep it from starting.
         if left_out(&relative) && relative != Path::new(DATABASE) {
             return Err(format!("This backup holds what no backup does: {name:?}"));
+        }
+        if entry.is_symlink() {
+            return Err(format!("This backup holds a link: {name:?}"));
         }
         if entry.is_dir() {
             continue;
@@ -351,7 +354,7 @@ struct Partials(Vec<PathBuf>);
 impl Drop for Partials {
     fn drop(&mut self) {
         for path in &self.0 {
-            if path.is_dir() {
+            if path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
                 let _ = std::fs::remove_dir_all(path);
             } else {
                 let _ = std::fs::remove_file(path);
@@ -416,7 +419,7 @@ fn is_device_name(name: &str) -> bool {
 /// Whether `file` is sealed under a password.
 fn is_sealed(file: &Path) -> Result<bool, String> {
     let mut start = [0u8; 8];
-    let mut opened = File::open(file).map_err(|e| io_error(file, &e))?;
+    let mut opened = freya_media::files::open_regular(file).map_err(|e| io_error(file, &e))?;
     let read = opened.read(&mut start).map_err(|e| io_error(file, &e))?;
     Ok(read == MAGIC.len() && &start == MAGIC)
 }
@@ -502,7 +505,9 @@ fn read_chunk(input: &mut impl Read) -> std::io::Result<Vec<u8>> {
 /// Opens the sealed backup `from` into the zip `to` with `password`.
 fn unseal(from: &Path, to: &Path, password: &str) -> Result<(), String> {
     let damaged = || "This backup is damaged.".to_owned();
-    let mut input = BufReader::new(File::open(from).map_err(|e| io_error(from, &e))?);
+    let mut input = BufReader::new(
+        freya_media::files::open_regular(from).map_err(|e| io_error(from, &e))?,
+    );
     let mut header = [0u8; 8 + 4 + SALT + PREFIX];
     input.read_exact(&mut header).map_err(|_| damaged())?;
     if &header[..8] != MAGIC {
@@ -821,5 +826,21 @@ mod tests {
         assert!(left_out(Path::new("library.sqlite3-wal")));
         assert!(left_out(Path::new("before-restore-2026/accounts.json")));
         assert!(!left_out(Path::new("pictures/ab/c.jpg")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restoring_a_fifo_refuses_without_blocking() {
+        let dir = temp("fifo");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let fifo = dir.join("Freya Server backup 2026-11-06 120000.zip");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(prepare_restore(&fifo, None, &data).is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -558,7 +558,7 @@ fn start_log(file: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     match options.open(file) {
         Ok(file) => {

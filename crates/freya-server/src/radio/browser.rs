@@ -20,6 +20,8 @@ const KNOWN_SERVERS: &[&str] = &[
 const PAGE: usize = 5000;
 /// A page is at most this large, to keep a broken answer from filling memory.
 const MAX_PAGE_BYTES: u64 = 64 * 1024 * 1024;
+/// The server list is tiny JSON; cap it so a broken answer cannot fill memory.
+const MAX_SERVERS_BYTES: u64 = 1024 * 1024;
 /// At most this many pages: Radio Browser has some 60,000 stations that work.
 const MOST_PAGES: usize = 40;
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -62,9 +64,10 @@ pub struct Fetched {
     pub stations: Vec<Listed>,
 }
 
-fn agent() -> ureq::Agent {
+fn agent(https_only: bool) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
+        .https_only(https_only)
         .user_agent(USER_AGENT)
         .build()
         .into()
@@ -73,11 +76,18 @@ fn agent() -> ureq::Agent {
 /// Radio Browser's servers, as "https://de1.api.radio-browser.info", in an order of their own
 /// each time, so not every server asks the same one.
 pub fn servers() -> Vec<String> {
-    let listed: Vec<String> = agent()
+    let listed: Vec<String> = agent(true)
         .get(SERVERS)
         .call()
         .ok()
-        .and_then(|mut answer| answer.body_mut().read_to_string().ok())
+        .and_then(|mut answer| {
+            answer
+                .body_mut()
+                .with_config()
+                .limit(MAX_SERVERS_BYTES)
+                .read_to_string()
+                .ok()
+        })
         .and_then(|text| serde_json::from_str::<Vec<Server>>(&text).ok())
         .map(|servers| servers.into_iter().map(|s| s.name).collect())
         .unwrap_or_default();
@@ -137,7 +147,7 @@ pub fn fetch(servers: &[String], stop: &AtomicBool) -> Result<(String, Vec<Liste
 
 /// Every station of `server` that works, `page` at a time.
 pub fn fetch_from(server: &str, page: usize, stop: &AtomicBool) -> Result<Vec<Listed>, String> {
-    let agent = agent();
+    let agent = agent(server.starts_with("https://"));
     let mut stations: Vec<Listed> = Vec::new();
     for at in 0..MOST_PAGES {
         if stop.load(Ordering::Relaxed) {
@@ -168,10 +178,10 @@ pub fn fetch_from(server: &str, page: usize, stop: &AtomicBool) -> Result<Vec<Li
 
 /// Tells `server` that the station `id` was played, as Radio Browser asks programs to.
 pub fn count_play(server: &str, id: &str) {
-    if !is_station_id(id) {
+    if !is_station_id(id) || !server.starts_with("https://") {
         return;
     }
-    if let Err(e) = agent().get(format!("{server}/json/url/{id}")).call() {
+    if let Err(e) = agent(true).get(format!("{server}/json/url/{id}")).call() {
         log::debug!("could not tell Radio Browser of a play: {e}");
     }
 }

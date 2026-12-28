@@ -217,7 +217,8 @@ impl Updater {
         let spawned = std::thread::Builder::new()
             .name("freya-update".into())
             .spawn(move || {
-                let found = release::latest_for(&release::agent(), &feed, channel).map(|latest| {
+                let agent = release::agent_for(&feed);
+                let found = release::latest_for(&agent, &feed, channel).map(|latest| {
                     latest.filter(|r| {
                         r.is_update_for(current, current_nightly, channel)
                             && skipped.as_deref() != Some(r.display_version().as_str())
@@ -273,6 +274,7 @@ impl Updater {
         let (send, news) = channel();
         let keys = self.keys;
         let nightly_keys = self.nightly_keys;
+        let feed = self.feed.clone();
         let spawned = std::thread::Builder::new()
             .name("freya-update".into())
             .spawn(move || {
@@ -283,8 +285,9 @@ impl Updater {
                     .then(|| release.nightly_short_sha())
                     .flatten();
                 let progress = send.clone();
+                let agent = release::agent_for(&feed);
                 let result = release::download_verified(
-                    &release::agent(),
+                    &agent,
                     &release,
                     &file,
                     keys,

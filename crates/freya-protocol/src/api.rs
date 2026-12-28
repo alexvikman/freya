@@ -766,6 +766,12 @@ pub fn args(args: &impl serde::Serialize) -> Vec<u8> {
 pub trait ServerEvents: Send + Sync {
     /// From now on. The first is [`ServiceEvent::Connected`], which says whether a scan runs.
     fn events(&self) -> ApiResult<Receiver<ServiceEvent>>;
+
+    /// As [`Self::events`], returning a guard that removes the listener as soon as it is dropped
+    /// so disconnected streams do not linger while the server is idle.
+    fn subscribe(&self) -> ApiResult<(Receiver<ServiceEvent>, Box<dyn Send + Sync>)> {
+        Ok((self.events()?, Box::new(())))
+    }
 }
 
 /// All a client can ask of the server, beyond the library.

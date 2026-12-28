@@ -173,10 +173,11 @@ pub fn feed_url() -> String {
     })
 }
 
-pub fn agent() -> ureq::Agent {
+pub fn agent_for(feed: &str) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_global(Some(Duration::from_secs(600)))
+        .https_only(feed.starts_with("https://"))
         .user_agent(concat!("Freya/", env!("CARGO_PKG_VERSION")))
         .build()
         .into()

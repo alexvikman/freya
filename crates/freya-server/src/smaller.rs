@@ -29,6 +29,8 @@ const MOST_KEPT: u64 = 1_000_000;
 /// How long a part is waited for before the answer is given up on: the file is being made
 /// far slower than it plays.
 const WAITED_AT_MOST: Duration = Duration::from_secs(60);
+/// The most tracks remembered as best answered as they are, bounding memory.
+const MOST_AS_THEY_ARE: usize = 10_000;
 /// Which encoding of the files kept this is; another, and they are made again.
 const FORMAT: u32 = 1;
 
@@ -73,6 +75,13 @@ pub fn keep_in(dir: PathBuf) {
     if let Err(e) = std::fs::create_dir_all(&dir) {
         log::warn!("no folder for tracks made smaller, {}: {e}", dir.display());
         return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)) {
+            log::warn!("could not keep {} to its user: {e}", dir.display());
+        }
     }
     // Those begun and not made before the server stopped.
     if let Ok(entries) = std::fs::read_dir(&dir) {
@@ -187,12 +196,12 @@ pub fn answer(path: &Path, file: &File, version: &str, quality: Quality) -> Resu
     let plan = match planned {
         Ok(Some(plan)) => plan,
         Ok(None) => {
-            state.as_they_are.insert(key);
+            remember_as_is(&mut state.as_they_are, key);
             return Err(Not::AsItIs);
         }
         Err(e) => {
             log::info!("{} cannot be made smaller: {e}", path.display());
-            state.as_they_are.insert(key);
+            remember_as_is(&mut state.as_they_are, key);
             return Err(Not::AsItIs);
         }
     };
@@ -224,9 +233,21 @@ pub fn answer(path: &Path, file: &File, version: &str, quality: Quality) -> Resu
     let shown = path.display().to_string();
     let started = std::thread::Builder::new()
         .name("smaller".into())
-        .spawn(move || make(key, plan, &made, &shown));
+        .spawn({
+            let key = key.clone();
+            move || make(key, plan, &made, &shown)
+        });
     if let Err(e) = started {
         log::warn!("cannot make a track smaller: {e}");
+        let (mut state, _) = smaller();
+        state.making.remove(&key);
+        drop(state);
+        let mut made_now = making.state.lock().unwrap_or_else(|e| e.into_inner());
+        made_now.done = true;
+        made_now.failed = true;
+        drop(made_now);
+        making.changed.notify_all();
+        let _ = std::fs::remove_file(&making.path);
         return Err(Not::AsItIs);
     }
     Ok(Answer {
@@ -234,6 +255,13 @@ pub fn answer(path: &Path, file: &File, version: &str, quality: Quality) -> Resu
         tag,
         body: Body::Making(making),
     })
+}
+
+fn remember_as_is(set: &mut HashSet<String>, key: String) {
+    if set.len() >= MOST_AS_THEY_ARE {
+        set.clear();
+    }
+    set.insert(key);
 }
 
 /// A file being planned, counted while it is, however planning ends.
@@ -282,7 +310,7 @@ fn make(key: String, plan: Plan, making: &Making, shown: &str) {
         ),
         Err(e) => {
             log::info!("could not make {shown} smaller: {e}");
-            state.as_they_are.insert(key);
+            remember_as_is(&mut state.as_they_are, key);
             let _ = std::fs::remove_file(&making.path);
             let _ = std::fs::remove_file(&done_mark);
         }
